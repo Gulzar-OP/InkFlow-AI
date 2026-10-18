@@ -10,6 +10,57 @@ import {
 
 const EditorContext = createContext(null);
 
+export const PEN_PRESETS = {
+  ballpoint: {
+    label: "Ballpoint",
+    size: 3,
+    thinning: 0.15,
+    smoothing: 0.65,
+    streamline: 0.6,
+    opacity: 1,
+  },
+  fountain: {
+    label: "Fountain",
+    size: 5,
+    thinning: 0.8,
+    smoothing: 0.6,
+    streamline: 0.45,
+    opacity: 1,
+  },
+  brush: {
+    label: "Brush",
+    size: 9,
+    thinning: 0.9,
+    smoothing: 0.7,
+    streamline: 0.6,
+    opacity: 1,
+  },
+  pencil: {
+    label: "Pencil",
+    size: 3,
+    thinning: 0.25,
+    smoothing: 0.35,
+    streamline: 0.4,
+    opacity: 0.65,
+  },
+  marker: {
+    label: "Marker",
+    size: 12,
+    thinning: 0.05,
+    smoothing: 0.6,
+    streamline: 0.6,
+    opacity: 0.85,
+  },
+  highlighter: {
+    label: "Highlighter",
+    size: 22,
+    thinning: 0,
+    smoothing: 0.6,
+    streamline: 0.55,
+    opacity: 0.3,
+  },
+};
+
 function createState(objects = []) {
   return {
     objects,
@@ -18,12 +69,15 @@ function createState(objects = []) {
   };
 }
 
-function withHistory(state, objects) {
+function saveHistory(state, objects) {
   if (objects === state.objects) return state;
 
   return {
     objects,
-    past: [...state.past, state.objects].slice(-50),
+    past: [
+      ...state.past,
+      state.objects,
+    ].slice(-50),
     future: [],
   };
 }
@@ -31,32 +85,30 @@ function withHistory(state, objects) {
 function reducer(state, action) {
   switch (action.type) {
     case "ADD":
-      return withHistory(state, [
+      return saveHistory(state, [
         ...state.objects,
         action.payload,
       ]);
 
     case "ADD_BACKGROUND":
-      return withHistory(state, [
+      return saveHistory(state, [
         action.payload,
         ...state.objects,
       ]);
 
     case "UPDATE": {
-      const index = state.objects.findIndex(
+      const existing = state.objects.find(
         obj => obj.id === action.payload.id
       );
 
-      if (index === -1) return state;
-
-      const current = state.objects[index];
+      if (!existing) return state;
 
       if (
-        JSON.stringify(current) ===
+        JSON.stringify(existing) ===
         JSON.stringify(action.payload)
       ) return state;
 
-      return withHistory(
+      return saveHistory(
         state,
         state.objects.map(obj =>
           obj.id === action.payload.id
@@ -71,7 +123,7 @@ function reducer(state, action) {
         obj => obj.id === action.payload
       )) return state;
 
-      return withHistory(
+      return saveHistory(
         state,
         state.objects.filter(
           obj => obj.id !== action.payload
@@ -85,11 +137,11 @@ function reducer(state, action) {
         JSON.stringify(action.payload)
       ) return state;
 
-      return withHistory(state, action.payload);
+      return saveHistory(state, action.payload);
 
     case "CLEAR":
       if (!state.objects.length) return state;
-      return withHistory(state, []);
+      return saveHistory(state, []);
 
     case "UNDO":
       if (!state.past.length) return state;
@@ -97,7 +149,10 @@ function reducer(state, action) {
       return {
         objects: state.past.at(-1),
         past: state.past.slice(0, -1),
-        future: [state.objects, ...state.future],
+        future: [
+          state.objects,
+          ...state.future,
+        ],
       };
 
     case "REDO":
@@ -105,7 +160,10 @@ function reducer(state, action) {
 
       return {
         objects: state.future[0],
-        past: [...state.past, state.objects],
+        past: [
+          ...state.past,
+          state.objects,
+        ].slice(-50),
         future: state.future.slice(1),
       };
 
@@ -126,18 +184,20 @@ export function EditorProvider({
   );
 
   const [tool, setTool] = useState("pen");
+  const [penType, setPenType] = useState("ballpoint");
   const [color, setColor] = useState("#1e293b");
-  const [size, setSize] = useState(4);
+  const [size, setSize] = useState(3);
   const [zoom, setZoom] = useState(1);
+
+  const [shapeType, setShapeType] = useState("rectangle");
+  const [fillColor, setFillColor] = useState("#dbeafe");
+  const [shapeFill, setShapeFill] = useState(false);
   const [autoShape, setAutoShape] = useState(true);
-  const [selectedImageId, setSelectedImageId] =
-    useState(null);
+  const [selectedImageId, setSelectedImageId] = useState(null);
 
-  // Avoid calling save during initial page mount.
   const firstRender = useRef(true);
-  const onChangeRef = useRef(onObjectsChange);
-
-  onChangeRef.current = onObjectsChange;
+  const callbackRef = useRef(onObjectsChange);
+  callbackRef.current = onObjectsChange;
 
   useEffect(() => {
     if (firstRender.current) {
@@ -145,14 +205,19 @@ export function EditorProvider({
       return;
     }
 
-    onChangeRef.current?.(state.objects);
+    callbackRef.current?.(state.objects);
   }, [state.objects]);
 
+  function changePenType(nextType) {
+    if (!PEN_PRESETS[nextType]) return;
+
+    setPenType(nextType);
+    setSize(PEN_PRESETS[nextType].size);
+    setTool("pen");
+  }
+
   function add(obj) {
-    dispatch({
-      type: "ADD",
-      payload: obj,
-    });
+    dispatch({ type: "ADD", payload: obj });
   }
 
   function addBackground(obj) {
@@ -163,17 +228,11 @@ export function EditorProvider({
   }
 
   function updateObject(obj) {
-    dispatch({
-      type: "UPDATE",
-      payload: obj,
-    });
+    dispatch({ type: "UPDATE", payload: obj });
   }
 
   function deleteObject(id) {
-    dispatch({
-      type: "DELETE",
-      payload: id,
-    });
+    dispatch({ type: "DELETE", payload: id });
 
     setSelectedImageId(current =>
       current === id ? null : current
@@ -181,21 +240,30 @@ export function EditorProvider({
   }
 
   function duplicateObject(obj) {
-    const clone = structuredClone(obj);
+    const copy = structuredClone(obj);
 
-    clone.id = crypto.randomUUID();
-    clone.x = (clone.x || 0) + 25;
-    clone.y = (clone.y || 0) + 25;
+    copy.id = crypto.randomUUID();
 
-    add(clone);
-    setSelectedImageId(clone.id);
+    if (Array.isArray(copy.points)) {
+      copy.points = copy.points.map(p => [
+        p[0] + 25,
+        p[1] + 25,
+        p[2] ?? 0.5,
+      ]);
+    } else {
+      copy.x = (copy.x ?? 0) + 25;
+      copy.y = (copy.y ?? 0) + 25;
+    }
+
+    add(copy);
+
+    if (copy.type === "image") {
+      setSelectedImageId(copy.id);
+    }
   }
 
   function replace(objects) {
-    dispatch({
-      type: "REPLACE",
-      payload: objects,
-    });
+    dispatch({ type: "REPLACE", payload: objects });
   }
 
   function undo() {
@@ -219,12 +287,20 @@ export function EditorProvider({
         ...state,
         tool,
         setTool,
+        penType,
+        setPenType: changePenType,
         color,
         setColor,
         size,
         setSize,
         zoom,
         setZoom,
+        shapeType,
+        setShapeType,
+        fillColor,
+        setFillColor,
+        shapeFill,
+        setShapeFill,
         autoShape,
         setAutoShape,
         selectedImageId,
@@ -250,7 +326,7 @@ export function useEditor() {
 
   if (!context) {
     throw new Error(
-      "useEditor requires EditorProvider"
+      "useEditor must be used within EditorProvider"
     );
   }
 
