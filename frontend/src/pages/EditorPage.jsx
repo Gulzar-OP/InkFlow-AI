@@ -14,9 +14,10 @@ import {
   Lasso,
   Move,
   Shapes,
-  Image as ImageIcon,
   Type,
-  Sticker,
+  Smile,
+  Ruler,
+  Image as ImageIcon,
   Undo2,
   Redo2,
   ZoomIn,
@@ -24,13 +25,20 @@ import {
   Trash2,
   Download,
   PanelLeft,
+  Maximize2,
+  Minimize2,
+  Settings2,
+  ChevronDown,
+  Scaling,
   X,
   LoaderCircle,
+  Plus,
 } from "lucide-react";
 
 import {
   EditorProvider,
   PEN_PRESETS,
+  STICKERS,
   useEditor,
 } from "../context/EditorContext";
 
@@ -40,6 +48,28 @@ import ImageToolbar from "../features/images/ImageToolbar";
 import PdfToolbar from "../features/pdf/PdfToolbar";
 import PageSidebar from "../components/notebook/PageSidebar";
 import { exportNotebookPdf } from "../features/pdf/exportPdf";
+
+const TOOLS = [
+  { id: "pen", label: "Pen", Icon: Pen },
+  { id: "highlighter", label: "Highlighter", Icon: Highlighter },
+  { id: "eraser", label: "Eraser", Icon: Eraser },
+  { id: "lasso", label: "Lasso Select", Icon: Lasso },
+  { id: "move", label: "Move Selection", Icon: Move },
+  { id: "shape", label: "Shapes", Icon: Shapes },
+  { id: "ruler", label: "Ruler", Icon: Ruler },
+  { id: "text", label: "Text", Icon: Type },
+  { id: "sticker", label: "Stickers", Icon: Smile },
+  { id: "image", label: "Images", Icon: ImageIcon },
+];
+
+const SHAPES = [
+  ["rectangle", "Rectangle"],
+  ["circle", "Circle"],
+  ["ellipse", "Ellipse"],
+  ["triangle", "Triangle"],
+  ["line", "Straight Line"],
+  ["arrow", "Arrow"],
+];
 
 const COLORS = [
   "#1e293b",
@@ -52,33 +82,30 @@ const COLORS = [
   "#ec4899",
 ];
 
-const TOOLS = [
-  ["pen", "Pen", Pen],
-  ["highlighter", "Highlighter", Highlighter],
-  ["eraser", "Eraser", Eraser],
-  ["lasso", "Lasso", Lasso],
-  ["move", "Move", Move],
-  ["shape", "Shapes", Shapes],
-  ["text", "Text", Type],
-  ["sticker", "Sticker", Sticker],
-  ["image", "Image", ImageIcon],
-];
+function SmallButton({
+  title,
+  children,
+  onClick,
+  disabled = false,
+  active = false,
+}) {
+  return (
+    <button
+      title={title}
+      onClick={onClick}
+      disabled={disabled}
+      className={`flex h-9 w-9 items-center justify-center rounded-lg transition ${
+        active
+          ? "bg-indigo-600 text-white"
+          : "text-slate-600 hover:bg-slate-100"
+      } disabled:opacity-30`}
+    >
+      {children}
+    </button>
+  );
+}
 
-const SHAPES = [
-  ["rectangle", "Rectangle"],
-  ["ellipse", "Ellipse"],
-  ["line", "Line"],
-  ["arrow", "Arrow"],
-];
-
-function EditorWorkspace({ notebook, page }) {
-  const canvasRef = useRef(null);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [exporting, setExporting] = useState(false);
-  const [progress, setProgress] = useState(null);
-
-  const { saveStatus } = useNotebooks();
-
+function ToolSettings() {
   const {
     tool,
     setTool,
@@ -88,276 +115,95 @@ function EditorWorkspace({ notebook, page }) {
     setColor,
     size,
     setSize,
-    zoom,
-    setZoom,
     shapeType,
     setShapeType,
-    fillColor,
-    setFillColor,
     shapeFill,
     setShapeFill,
+    fillColor,
+    setFillColor,
     autoShape,
     setAutoShape,
-    objects,
-    past,
-    future,
-    undo,
-    redo,
-    clear,
+    fontSize,
+    setFontSize,
+    fontFamily,
+    setFontFamily,
+    textBold,
+    setTextBold,
+    sticker,
+    setSticker,
+    selectedIds,
+    scaleSelected,
+    deleteSelected,
   } = useEditor();
 
-  async function handleExport() {
-    if (exporting) return;
-
-    setExporting(true);
-    setProgress(null);
-
-    try {
-      // Include the latest current-page objects,
-      // even if IndexedDB autosave is still pending.
-      const snapshot = {
-        ...notebook,
-        pages: notebook.pages.map(p =>
-          p.id === page.id
-            ? { ...p, objects }
-            : p
-        ),
-      };
-
-      await exportNotebookPdf(snapshot, setProgress);
-    } catch (error) {
-      console.error("Export failed:", error);
-      alert(`PDF export failed: ${error.message}`);
-    } finally {
-      setExporting(false);
-      setProgress(null);
-    }
-  }
-
-  const toolButton = (id, label, Icon) => (
-    <button
-      key={id}
-      title={label}
-      onClick={() => setTool(id)}
-      className={`flex h-10 w-10 items-center justify-center rounded-xl transition ${
-        tool === id
-          ? "bg-indigo-600 text-white shadow"
-          : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-      }`}
-    >
-      <Icon size={19}/>
-    </button>
-  );
+  const isPen = ["pen", "highlighter"].includes(tool);
+  const showDrawingSettings = [
+    "pen", "highlighter", "shape", "ruler", "text"
+  ].includes(tool);
 
   return (
-    <div className="flex min-h-screen flex-col bg-slate-100 text-slate-900">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b bg-white px-5 py-3">
-        <div className="flex items-center gap-3">
-          <Link
-            to="/dashboard"
-            title="Dashboard"
-            className="rounded-lg p-2 hover:bg-slate-100"
-          >
-            <ArrowLeft size={20}/>
-          </Link>
+    <div className="w-[min(340px,calc(100vw-96px))] max-h-[70vh] overflow-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-xl">
+      <div className="mb-4 flex items-center justify-between">
+        <h3 className="text-sm font-bold">
+          {TOOLS.find(t => t.id === tool)?.label || "Tool"} Settings
+        </h3>
+        <Settings2 size={16} className="text-slate-400"/>
+      </div>
 
-          <button
-            title="Toggle pages sidebar"
-            onClick={() => setSidebarOpen(v => !v)}
-            className="rounded-lg p-2 hover:bg-slate-100"
-          >
-            {sidebarOpen
-              ? <X size={19}/>
-              : <PanelLeft size={19}/>}
-          </button>
-
+      <div className="space-y-4">
+        {isPen && (
           <div>
-            <h1 className="font-bold">{notebook.title}</h1>
-            <p className="text-xs text-slate-500">
-              {page.title} • A4 Portrait
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <span className={`text-xs ${
-            saveStatus === "error"
-              ? "text-red-600"
-              : "text-slate-500"
-          }`}>
-            {saveStatus === "saved"
-              ? "Saved locally"
-              : saveStatus === "error"
-                ? "Save failed"
-                : "Saving..."}
-          </span>
-
-          <button
-            onClick={handleExport}
-            disabled={exporting}
-            className="flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
-          >
-            {exporting
-              ? <LoaderCircle size={17} className="animate-spin"/>
-              : <Download size={17}/>}
-
-            {exporting
-              ? `Page ${progress?.current || 1}/${progress?.total || notebook.pages.length}`
-              : "Export Notebook PDF"}
-          </button>
-        </div>
-      </header>
-
-      {/* Main Drawing Toolbar */}
-      <section className="sticky top-0 z-20 border-b bg-white/95 p-3 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-center gap-2">
-          {TOOLS.map(([id, label, Icon]) =>
-            toolButton(id, label, Icon)
-          )}
-
-          <div className="mx-2 h-7 w-px bg-slate-200"/>
-
-          <button
-            title="Undo"
-            disabled={!past.length}
-            onClick={undo}
-            className="rounded-lg p-2 disabled:opacity-30"
-          >
-            <Undo2 size={19}/>
-          </button>
-
-          <button
-            title="Redo"
-            disabled={!future.length}
-            onClick={redo}
-            className="rounded-lg p-2 disabled:opacity-30"
-          >
-            <Redo2 size={19}/>
-          </button>
-
-          <button
-            title="Clear page"
-            onClick={() => {
-              if (objects.length &&
-                  window.confirm("Clear this page?")) {
-                clear();
-              }
-            }}
-            className="rounded-lg p-2 text-red-600 hover:bg-red-50"
-          >
-            <Trash2 size={19}/>
-          </button>
-        </div>
-
-        {/* Pen Preset Toolbar */}
-        <div className="mx-auto mt-3 flex max-w-7xl flex-wrap items-center justify-center gap-3 border-t border-slate-100 pt-3">
-          <span className="text-xs font-semibold text-slate-500">
-            Pen Style
-          </span>
-
-          <select
-            value={
-              tool === "highlighter"
-                ? "highlighter"
-                : penType
-            }
-            onChange={e => {
-              if (e.target.value === "highlighter") {
-                setTool("highlighter");
-              } else {
-                setPenType(e.target.value);
-              }
-            }}
-            className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
-          >
-            {Object.entries(PEN_PRESETS).map(
-              ([key, preset]) => (
-                <option key={key} value={key}>
-                  {preset.label}
-                </option>
-              )
-            )}
-          </select>
-
-          {COLORS.map(c => (
-            <button
-              key={c}
-              onClick={() => setColor(c)}
-              title={c}
-              style={{ background: c }}
-              className={`h-7 w-7 rounded-full border border-slate-300 ${
-                color === c
-                  ? "ring-2 ring-indigo-500 ring-offset-2"
-                  : ""
-              }`}
-            />
-          ))}
-
-          <label className="flex items-center gap-2 text-sm">
-            Custom
-            <input
-              type="color"
-              value={color}
-              onChange={e => setColor(e.target.value)}
-              className="h-8 w-9 cursor-pointer"
-            />
-          </label>
-
-          <label className="flex items-center gap-2 text-sm">
-            Thickness
-            <input
-              type="range"
-              min="1"
-              max="40"
-              value={size}
-              onChange={e =>
-                setSize(Number(e.target.value))
-              }
-              className="w-24 accent-indigo-600"
-            />
-            <span className="w-6">{size}</span>
-          </label>
-
-          <label className="flex items-center gap-2 text-xs">
-            <input
-              type="checkbox"
-              checked={autoShape}
-              onChange={e => setAutoShape(e.target.checked)}
-            />
-            Auto Shape
-          </label>
-        </div>
-
-        {/* Shape Design Toolbar */}
-        {tool === "shape" && (
-          <div className="mx-auto mt-3 flex flex-wrap items-center justify-center gap-3 border-t pt-3">
-            <span className="text-xs font-semibold text-slate-500">
-              Shape
-            </span>
+            <label className="mb-2 block text-xs font-semibold text-slate-500">
+              Pen Type
+            </label>
 
             <select
-              value={shapeType}
-              onChange={e => setShapeType(e.target.value)}
-              className="rounded-lg border px-3 py-2 text-sm"
+              value={tool === "highlighter" ? "highlighter" : penType}
+              onChange={e => setPenType(e.target.value)}
+              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
             >
-              {SHAPES.map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
+              {Object.entries(PEN_PRESETS).map(
+                ([id, preset]) => (
+                  <option key={id} value={id}>
+                    {preset.label}
+                  </option>
+                )
+              )}
             </select>
+          </div>
+        )}
 
-            <label className="flex items-center gap-2 text-xs">
+        {tool === "shape" && (
+          <>
+            <div>
+              <label className="mb-2 block text-xs font-semibold text-slate-500">
+                Shape Type
+              </label>
+
+              <select
+                value={shapeType}
+                onChange={e => setShapeType(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+              >
+                {SHAPES.map(([id, label]) => (
+                  <option key={id} value={id}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <label className="flex items-center gap-2 text-sm">
               <input
                 type="checkbox"
                 checked={shapeFill}
                 onChange={e => setShapeFill(e.target.checked)}
               />
-              Fill Shape
+              Fill shape
             </label>
 
             {shapeFill && (
-              <label className="flex items-center gap-2 text-xs">
+              <label className="flex items-center justify-between text-sm">
                 Fill Color
                 <input
                   type="color"
@@ -366,45 +212,341 @@ function EditorWorkspace({ notebook, page }) {
                 />
               </label>
             )}
+          </>
+        )}
+
+        {showDrawingSettings && (
+          <div>
+            <label className="mb-2 block text-xs font-semibold text-slate-500">
+              Ink Color
+            </label>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {COLORS.map(c => (
+                <button
+                  key={c}
+                  title={c}
+                  onClick={() => setColor(c)}
+                  style={{ backgroundColor: c }}
+                  className={`h-7 w-7 rounded-full border border-slate-300 ${
+                    color === c
+                      ? "ring-2 ring-indigo-500 ring-offset-2"
+                      : ""
+                  }`}
+                />
+              ))}
+
+              <input
+                type="color"
+                title="Custom color"
+                value={color}
+                onChange={e => setColor(e.target.value)}
+                className="h-8 w-8"
+              />
+            </div>
           </div>
         )}
 
-        <div className="mx-auto mt-3 flex flex-wrap items-center justify-center gap-3 border-t pt-3">
-          <ImageToolbar/>
-          <PdfToolbar/>
+        {["pen", "highlighter", "shape", "ruler"].includes(tool) && (
+          <label className="block text-xs">
+            <span className="mb-2 flex justify-between">
+              <span>Thickness</span>
+              <span>{size} px</span>
+            </span>
 
-          <div className="mx-2 h-7 w-px bg-slate-200"/>
+            <input
+              type="range"
+              min="1"
+              max="40"
+              value={size}
+              onChange={e => setSize(Number(e.target.value))}
+              className="w-full accent-indigo-600"
+            />
+          </label>
+        )}
 
-          <button
-            title="Zoom out"
-            onClick={() =>
-              setZoom(z => Math.max(0.5, z - 0.25))
-            }
+        {tool === "pen" && (
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={autoShape}
+              onChange={e => setAutoShape(e.target.checked)}
+            />
+            Auto shape recognition
+          </label>
+        )}
+
+        {tool === "text" && (
+          <>
+            <label className="block text-xs">
+              Font family
+              <select
+                value={fontFamily}
+                onChange={e => setFontFamily(e.target.value)}
+                className="mt-2 w-full rounded-lg border p-2 text-sm"
+              >
+                <option value="Arial">Arial</option>
+                <option value="Georgia">Georgia</option>
+                <option value="Courier New">Courier New</option>
+                <option value="Comic Sans MS">Handwritten Style</option>
+              </select>
+            </label>
+
+            <label className="block text-xs">
+              Font Size: {fontSize}
+              <input
+                type="range"
+                min="12"
+                max="72"
+                value={fontSize}
+                onChange={e => setFontSize(Number(e.target.value))}
+                className="mt-2 w-full accent-indigo-600"
+              />
+            </label>
+
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={textBold}
+                onChange={e => setTextBold(e.target.checked)}
+              />
+              Bold
+            </label>
+
+            <p className="text-xs text-slate-500">
+              Page par click karke directly type karo.
+              Existing text par click se edit hoga.
+            </p>
+          </>
+        )}
+
+        {tool === "sticker" && (
+          <>
+            <p className="text-xs text-slate-500">
+              Sticker choose karke page par click karo.
+            </p>
+
+            <div className="grid grid-cols-6 gap-2">
+              {STICKERS.map(emoji => (
+                <button
+                  key={emoji}
+                  onClick={() => setSticker(emoji)}
+                  className={`flex h-10 items-center justify-center rounded-lg text-xl ${
+                    sticker === emoji
+                      ? "bg-indigo-100 ring-2 ring-indigo-500"
+                      : "hover:bg-slate-100"
+                  }`}
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+
+        {selectedIds.length > 0 && (
+          <div className="space-y-3 border-t pt-4">
+            <h4 className="text-sm font-bold">
+              Scale Selection ({selectedIds.length})
+            </h4>
+
+            <div className="flex flex-wrap gap-2">
+              {[
+                [0.5, "50%"],
+                [0.75, "75%"],
+                [1.25, "125%"],
+                [1.5, "150%"],
+                [2, "200%"],
+              ].map(([factor, label]) => (
+                <button
+                  key={label}
+                  onClick={() => scaleSelected(factor)}
+                  className="rounded-lg bg-slate-100 px-3 py-2 text-xs hover:bg-indigo-100"
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              onClick={deleteSelected}
+              className="flex items-center gap-2 text-sm text-red-600"
+            >
+              <Trash2 size={16}/>
+              Delete selected
+            </button>
+          </div>
+        )}
+
+        {tool === "image" && <ImageToolbar/>}
+      </div>
+    </div>
+  );
+}
+
+function EditorWorkspace({ notebook, page }) {
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [assetsOpen, setAssetsOpen] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [progress, setProgress] = useState(null);
+
+  const { saveStatus, addPage } = useNotebooks();
+
+  const {
+    tool,
+    setTool,
+    zoom,
+    setZoom,
+    objects,
+    selectedIds,
+    past,
+    future,
+    undo,
+    redo,
+    clear,
+    scaleSelected,
+  } = useEditor();
+
+  async function toggleFullscreen() {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+        setFullscreen(true);
+      } else {
+        await document.exitFullscreen();
+        setFullscreen(false);
+      }
+    } catch (error) {
+      console.error("Fullscreen not available:", error);
+    }
+  }
+
+  async function exportNotebook() {
+    if (exporting) return;
+
+    setExporting(true);
+    setProgress(null);
+
+    try {
+      const snapshot = {
+        ...notebook,
+        pages: notebook.pages.map(item =>
+          item.id === page.id
+            ? { ...item, objects }
+            : item
+        ),
+      };
+
+      await exportNotebookPdf(snapshot, setProgress);
+    } catch (error) {
+      alert(`Export failed: ${error.message}`);
+    } finally {
+      setExporting(false);
+      setProgress(null);
+    }
+  }
+
+  function createPage() {
+    const pageCreated = addPage(notebook.id, "blank");
+
+    if (pageCreated) {
+      window.location.hash = "";
+      // PageSidebar provides regular page navigation.
+      // Here we only create a page without changing route.
+    }
+  }
+
+  return (
+    <div className="flex h-dvh flex-col overflow-hidden bg-slate-100 text-slate-900">
+      {/* Slim header */}
+      <header className="z-30 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 md:px-5">
+        <div className="flex min-w-0 items-center gap-2">
+          <Link
+            to="/dashboard"
+            title="Dashboard"
             className="rounded-lg p-2 hover:bg-slate-100"
           >
-            <ZoomOut size={19}/>
-          </button>
+            <ArrowLeft size={18}/>
+          </Link>
 
-          <span className="text-sm">
-            {Math.round(zoom * 100)}%
+          <SmallButton
+            title="Toggle pages"
+            active={sidebarOpen}
+            onClick={() => setSidebarOpen(v => !v)}
+          >
+            <PanelLeft size={18}/>
+          </SmallButton>
+
+          <div className="min-w-0">
+            <h1 className="truncate text-sm font-bold">
+              {notebook.title}
+            </h1>
+            <p className="truncate text-[11px] text-slate-500">
+              {page.title} • A4
+            </p>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1">
+          <span className="mr-2 hidden text-xs text-slate-500 md:block">
+            {saveStatus === "saved"
+              ? "Saved locally"
+              : saveStatus === "error"
+                ? "Save error"
+                : "Saving..."}
           </span>
 
-          <button
-            title="Zoom in"
-            onClick={() =>
-              setZoom(z => Math.min(3, z + 0.25))
-            }
-            className="rounded-lg p-2 hover:bg-slate-100"
+          <SmallButton
+            title="Undo"
+            disabled={!past.length}
+            onClick={undo}
           >
-            <ZoomIn size={19}/>
+            <Undo2 size={18}/>
+          </SmallButton>
+
+          <SmallButton
+            title="Redo"
+            disabled={!future.length}
+            onClick={redo}
+          >
+            <Redo2 size={18}/>
+          </SmallButton>
+
+          <SmallButton
+            title="Fullscreen"
+            onClick={toggleFullscreen}
+          >
+            {fullscreen
+              ? <Minimize2 size={18}/>
+              : <Maximize2 size={18}/>}
+          </SmallButton>
+
+          <button
+            onClick={exportNotebook}
+            disabled={exporting}
+            title="Export all notebook pages"
+            className="flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
+          >
+            {exporting
+              ? <LoaderCircle size={16} className="animate-spin"/>
+              : <Download size={16}/>}
+
+            <span className="hidden sm:inline">
+              {exporting
+                ? `${progress?.current || 1}/${progress?.total || notebook.pages.length}`
+                : "Export PDF"}
+            </span>
           </button>
         </div>
-      </section>
+      </header>
 
-      {/* Notebook Page Sidebar + Canvas */}
-      <div className="flex min-h-0 flex-1">
+      {/* Workspace */}
+      <div className="relative flex min-h-0 flex-1">
+        {/* Collapsible page panel */}
         {sidebarOpen && (
-          <div className="hidden md:block">
+          <div className="absolute inset-y-0 left-0 z-20 w-64 shadow-xl md:relative md:shadow-none">
             <PageSidebar
               notebook={notebook}
               activePageId={page.id}
@@ -412,27 +554,145 @@ function EditorWorkspace({ notebook, page }) {
           </div>
         )}
 
-        <main className="min-w-0 flex-1 overflow-auto p-5 md:p-9">
-          <DrawingCanvas
-            exportRef={canvasRef}
-            template={page.template}
-          />
+        {/* Compact tool dock */}
+        <aside className="z-10 flex w-13 shrink-0 flex-col items-center gap-1 border-r border-slate-200 bg-white py-3">
+          {TOOLS.map(({ id, label, Icon }) => (
+            <SmallButton
+              key={id}
+              title={label}
+              active={tool === id}
+              onClick={() => {
+                setTool(id);
+                setSettingsOpen(true);
+              }}
+            >
+              <Icon size={19}/>
+            </SmallButton>
+          ))}
+
+          <div className="my-2 w-7 border-t"/>
+
+          <SmallButton
+            title="Tool settings"
+            active={settingsOpen}
+            onClick={() => setSettingsOpen(v => !v)}
+          >
+            <Settings2 size={19}/>
+          </SmallButton>
+
+          <SmallButton
+            title="Images and PDF"
+            active={assetsOpen}
+            onClick={() => setAssetsOpen(v => !v)}
+          >
+            <Plus size={19}/>
+          </SmallButton>
+
+          <SmallButton
+            title="Clear page"
+            onClick={() => {
+              if (
+                objects.length &&
+                window.confirm("Clear this page?")
+              ) {
+                clear();
+              }
+            }}
+          >
+            <Trash2 size={18}/>
+          </SmallButton>
+        </aside>
+
+        {/* Notebook canvas */}
+        <main className="relative min-w-0 flex-1 overflow-auto p-3 md:p-6">
+          <DrawingCanvas template={page.template}/>
+
+          {/* Floating tool settings */}
+          {settingsOpen && (
+            <div className="fixed left-16 top-20 z-40 md:absolute md:left-3 md:top-3">
+              <div className="relative">
+                <button
+                  onClick={() => setSettingsOpen(false)}
+                  className="absolute right-2 top-2 z-10 rounded-lg p-1 hover:bg-slate-100"
+                >
+                  <X size={16}/>
+                </button>
+                <ToolSettings/>
+              </div>
+            </div>
+          )}
+
+          {/* Asset tools */}
+          {assetsOpen && (
+            <div className="absolute right-3 top-3 z-30 w-[min(330px,calc(100%-24px))] rounded-xl border bg-white p-4 shadow-xl">
+              <div className="mb-3 flex items-center justify-between">
+                <h3 className="text-sm font-semibold">
+                  Insert Assets
+                </h3>
+                <button onClick={() => setAssetsOpen(false)}>
+                  <X size={16}/>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <ImageToolbar/>
+                <PdfToolbar/>
+              </div>
+            </div>
+          )}
         </main>
+
+        {/* Bottom compact floating controls */}
+        <div className="absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2 rounded-full border border-slate-200 bg-white/95 px-3 py-2 shadow-lg backdrop-blur">
+          {selectedIds.length > 0 ? (
+            <>
+              <Scaling size={17} className="text-indigo-600"/>
+              <button
+                onClick={() => scaleSelected(0.8)}
+                className="text-xs font-medium"
+              >
+                80%
+              </button>
+              <button
+                onClick={() => scaleSelected(1.2)}
+                className="text-xs font-medium"
+              >
+                120%
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                title="Zoom out"
+                onClick={() =>
+                  setZoom(z => Math.max(0.5, z - 0.25))
+                }
+              >
+                <ZoomOut size={17}/>
+              </button>
+
+              <span className="min-w-11 text-center text-xs">
+                {Math.round(zoom * 100)}%
+              </span>
+
+              <button
+                title="Zoom in"
+                onClick={() =>
+                  setZoom(z => Math.min(3, z + 0.25))
+                }
+              >
+                <ZoomIn size={17}/>
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
-      <footer className="border-t bg-white px-5 py-3 text-xs text-slate-500">
-        <div className="mx-auto flex max-w-7xl flex-wrap justify-between gap-2">
-          <span>
-            {objects.length} objects • {notebook.pages.length} pages
-          </span>
-          <span>
-            {penType} • {tool} • A4 Portrait
-          </span>
-          <span>
-            Local-first • IndexedDB
-          </span>
-        </div>
-      </footer>
+      <div className="flex h-7 shrink-0 items-center justify-between border-t bg-white px-4 text-[11px] text-slate-500">
+        <span>{notebook.pages.length} pages</span>
+        <span>{tool}</span>
+        <span>{objects.length} objects</span>
+      </div>
     </div>
   );
 }
@@ -460,7 +720,9 @@ export default function EditorPage() {
     return <Navigate to="/dashboard" replace/>;
   }
 
-  const page = notebook.pages.find(p => p.id === pageId);
+  const page = notebook.pages.find(
+    p => p.id === pageId
+  );
 
   if (!page) {
     return (
@@ -483,10 +745,7 @@ export default function EditorPage() {
         )
       }
     >
-      <EditorWorkspace
-        notebook={notebook}
-        page={page}
-      />
+      <EditorWorkspace notebook={notebook} page={page}/>
     </EditorProvider>
   );
 }

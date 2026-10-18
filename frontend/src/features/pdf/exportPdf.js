@@ -21,16 +21,16 @@ function loadImage(src) {
   });
 }
 
-function renderPaper(layer, template) {
+function drawPaper(layer, template = "blank") {
   layer.add(new Konva.Rect({
-    x: 0, y: 0, width: W, height: H,
-    fill: "#ffffff",
-    listening: false,
+    width: W,
+    height: H,
+    fill: "white",
   }));
 
   const gap = 28;
 
-  if (template === "ruled" || template === "grid") {
+  if (["ruled", "grid"].includes(template)) {
     for (let y = gap; y < H; y += gap) {
       layer.add(new Konva.Line({
         points: [0, y, W, y],
@@ -63,7 +63,7 @@ function renderPaper(layer, template) {
   }
 }
 
-async function renderObject(layer, obj) {
+async function drawObject(layer, obj) {
   const style = {
     stroke: obj.color || "#1e293b",
     strokeWidth: obj.size || 3,
@@ -100,18 +100,68 @@ async function renderObject(layer, obj) {
     return;
   }
 
-  if (obj.type === "text" || obj.type === "sticker") {
+  if (["text", "sticker"].includes(obj.type)) {
     layer.add(new Konva.Text({
       x: obj.x,
       y: obj.y,
-      text: obj.text,
-      width: obj.width || 400,
+      text: obj.text || "",
+      width: obj.width || 350,
       fontSize: obj.fontSize || 28,
       fontFamily: obj.fontFamily || "Arial",
       fontStyle: obj.bold ? "bold" : "normal",
       fill: obj.color || "#1e293b",
       lineHeight: 1.3,
     }));
+    return;
+  }
+
+  if (obj.type === "ruler") {
+    const dx = obj.x2 - obj.x1;
+    const dy = obj.y2 - obj.y1;
+    const length = Math.hypot(dx, dy);
+
+    const color = obj.color || "#1e293b";
+
+    layer.add(new Konva.Line({
+      points: [
+        obj.x1, obj.y1,
+        obj.x2, obj.y2,
+      ],
+      stroke: color,
+      strokeWidth: obj.size || 2,
+    }));
+
+    if (length > 0) {
+      const nx = -dy / length;
+      const ny = dx / length;
+
+      for (let t = 0; t <= length; t += W / 210 * 5) {
+        const x = obj.x1 + dx * t / length;
+        const y = obj.y1 + dy * t / length;
+
+        const major =
+          Math.round(t / (W / 210 * 5)) % 2 === 0;
+
+        layer.add(new Konva.Line({
+          points: [
+            x, y,
+            x + nx * (major ? 12 : 6),
+            y + ny * (major ? 12 : 6),
+          ],
+          stroke: color,
+          strokeWidth: 1,
+        }));
+      }
+
+      layer.add(new Konva.Text({
+        x: (obj.x1 + obj.x2) / 2 + nx * 15,
+        y: (obj.y1 + obj.y2) / 2 + ny * 15,
+        text: `${(length * 210 / W).toFixed(1)} mm`,
+        fontSize: 15,
+        fill: color,
+      }));
+    }
+
     return;
   }
 
@@ -123,8 +173,24 @@ async function renderObject(layer, obj) {
 
   if (obj.type === "line") {
     layer.add(new Konva.Line({
-      points: [a[0], a[1], b[0], b[1]],
+      points: [
+        a[0], a[1],
+        b[0], b[1],
+      ],
       lineCap: "round",
+      ...style,
+    }));
+    return;
+  }
+
+  if (obj.type === "arrow") {
+    layer.add(new Konva.Arrow({
+      points: [
+        a[0], a[1],
+        b[0], b[1],
+      ],
+      pointerLength: 14,
+      pointerWidth: 12,
       ...style,
     }));
     return;
@@ -136,7 +202,7 @@ async function renderObject(layer, obj) {
       y: Math.min(a[1], b[1]),
       width: Math.abs(b[0] - a[0]),
       height: Math.abs(b[1] - a[1]),
-      cornerRadius: obj.radius || 0,
+      cornerRadius: obj.cornerRadius || 0,
       ...style,
     }));
     return;
@@ -153,34 +219,46 @@ async function renderObject(layer, obj) {
     return;
   }
 
-  if (obj.type === "arrow") {
-    layer.add(new Konva.Arrow({
-      points: [a[0], a[1], b[0], b[1]],
-      pointerLength: 14,
-      pointerWidth: 12,
-      lineCap: "round",
+  if (obj.type === "triangle") {
+    layer.add(new Konva.Line({
+      points: [
+        (a[0] + b[0]) / 2, a[1],
+        b[0], b[1],
+        a[0], b[1],
+      ],
+      closed: true,
       ...style,
     }));
     return;
   }
 
-  const penType = obj.penType ||
+  const penType =
+    obj.penType ||
     (obj.type === "highlighter"
       ? "highlighter"
       : "ballpoint");
 
   layer.add(new Konva.Path({
-    data: getStrokePath(pts, obj.size, penType),
+    data: getStrokePath(
+      pts,
+      obj.size || 3,
+      penType
+    ),
     fill: obj.color || "#1e293b",
-    opacity: obj.opacity ?? getPenOpacity(penType),
+    opacity:
+      obj.opacity ?? getPenOpacity(penType),
   }));
 }
 
 async function renderPage(page) {
-  // Offscreen container. Konva needs a DOM mount.
   const container = document.createElement("div");
-  container.style.cssText =
-    "position:fixed;left:-10000px;top:-10000px;pointer-events:none;";
+
+  Object.assign(container.style, {
+    position: "fixed",
+    left: "-10000px",
+    top: "-10000px",
+    pointerEvents: "none",
+  });
 
   document.body.appendChild(container);
 
@@ -194,10 +272,10 @@ async function renderPage(page) {
     const layer = new Konva.Layer();
     stage.add(layer);
 
-    renderPaper(layer, page.template);
+    drawPaper(layer, page.template);
 
     for (const obj of page.objects || []) {
-      await renderObject(layer, obj);
+      await drawObject(layer, obj);
     }
 
     layer.draw();
@@ -224,7 +302,7 @@ export async function exportNotebookPdf(
   onProgress = () => {}
 ) {
   if (!notebook?.pages?.length) {
-    throw new Error("Notebook has no pages");
+    throw new Error("No notebook pages found");
   }
 
   const pdf = new jsPDF({
@@ -237,14 +315,14 @@ export async function exportNotebookPdf(
   const total = notebook.pages.length;
 
   for (let i = 0; i < total; i++) {
-    const page = notebook.pages[i];
-
     onProgress({
       current: i + 1,
       total,
     });
 
-    const image = await renderPage(page);
+    const image = await renderPage(
+      notebook.pages[i]
+    );
 
     if (i > 0) {
       pdf.addPage("a4", "portrait");
@@ -260,17 +338,16 @@ export async function exportNotebookPdf(
     );
   }
 
-  pdf.save(`${safeFileName(notebook.title)}.pdf`);
+  pdf.save(
+    `${safeFileName(notebook.title)}.pdf`
+  );
 
   return total;
 }
 
-// Optional: export just one page
 export async function exportSinglePagePdf(page) {
-  const notebook = {
+  return exportNotebookPdf({
     title: page.title || "InkFlow_Page",
     pages: [page],
-  };
-
-  return exportNotebookPdf(notebook);
+  });
 }
