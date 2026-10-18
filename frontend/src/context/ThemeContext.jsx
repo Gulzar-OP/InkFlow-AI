@@ -16,7 +16,11 @@ export function ThemeProvider({ children }) {
 
   return (
     <ThemeContext.Provider
-      value={{ darkMode, toggleTheme }}
+      value={{
+        darkMode,
+        setDarkMode,
+        toggleTheme,
+      }}
     >
       {children}
     </ThemeContext.Provider>
@@ -28,7 +32,7 @@ export function useTheme() {
 
   if (!context) {
     throw new Error(
-      "useTheme must be used inside ThemeProvider"
+      "ThemeProvider is missing"
     );
   }
 

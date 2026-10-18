@@ -5,27 +5,30 @@ export const PAGE_WIDTH = 794;
 export const PAGE_HEIGHT = 1123;
 
 export function getStrokePath(points, size = 4) {
-  if (!points || points.length === 0) {
-    return "";
-  }
+  if (!points?.length) return "";
 
   const outline = getStroke(points, {
     size,
     thinning: 0.65,
     smoothing: 0.5,
-    streamline: 0.45,
+    streamline: 0.5,
     simulatePressure: false,
-    start: { cap: true },
-    end: { cap: true },
+    start: {
+      cap: true,
+      taper: 0,
+    },
+    end: {
+      cap: true,
+      taper: 0,
+    },
     last: true,
   });
 
   if (!outline.length) return "";
 
-  const first = outline[0];
-
+  // Smooth SVG path through outline points
   const commands = [
-    `M ${first[0]} ${first[1]}`
+    `M ${outline[0][0]} ${outline[0][1]}`,
   ];
 
   for (let i = 1; i < outline.length; i++) {
@@ -34,18 +37,18 @@ export function getStrokePath(points, size = 4) {
   }
 
   commands.push("Z");
-
   return commands.join(" ");
 }
 
-// Distance between a point and a line segment
-function distanceToSegment(px, py, a, b) {
+export function distanceToSegment(point, a, b) {
+  const px = point[0];
+  const py = point[1];
+
   const dx = b[0] - a[0];
   const dy = b[1] - a[1];
+  const len2 = dx * dx + dy * dy;
 
-  const lengthSquared = dx * dx + dy * dy;
-
-  if (lengthSquared === 0) {
+  if (len2 === 0) {
     return Math.hypot(px - a[0], py - a[1]);
   }
 
@@ -54,7 +57,7 @@ function distanceToSegment(px, py, a, b) {
     Math.min(
       1,
       ((px - a[0]) * dx +
-        (py - a[1]) * dy) / lengthSquared
+        (py - a[1]) * dy) / len2
     )
   );
 
@@ -64,20 +67,28 @@ function distanceToSegment(px, py, a, b) {
   );
 }
 
-// Find topmost stroke close to eraser
-export function findStrokeToErase(strokes, x, y) {
-  for (let i = strokes.length - 1; i >= 0; i--) {
-    const stroke = strokes[i];
-    const points = stroke.points || [];
+export function findStrokeToErase(
+  objects,
+  point,
+  radius = 12
+) {
+  for (let i = objects.length - 1; i >= 0; i--) {
+    const obj = objects[i];
 
-    const radius = 10 + (stroke.size || 4) / 2;
+    if (!["pen", "highlighter", "line"].includes(obj.type)) {
+      continue;
+    }
+
+    const points = obj.points || [];
 
     for (let j = 0; j < points.length; j++) {
       const a = points[j];
       const b = points[j + 1] || a;
 
-      if (distanceToSegment(x, y, a, b) <= radius) {
-        return stroke.id;
+      const d = distanceToSegment(point, a, b);
+
+      if (d <= radius + obj.size / 2) {
+        return obj.id;
       }
     }
   }

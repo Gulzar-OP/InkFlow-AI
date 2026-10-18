@@ -1,6 +1,6 @@
 
 export function recognizeShape(points) {
-  if (points.length < 5) return null;
+  if (!points || points.length < 5) return null;
 
   const xs = points.map(p => p[0]);
   const ys = points.map(p => p[1]);
@@ -23,48 +23,60 @@ export function recognizeShape(points) {
 
   if (diagonal < 20) return null;
 
-  let length = 0;
+  let pathLength = 0;
+
   for (let i = 1; i < points.length; i++) {
-    length += distance(points[i - 1], points[i]);
+    pathLength += distance(
+      points[i - 1],
+      points[i]
+    );
   }
 
-  // Straight line: total movement close to endpoint distance
   const direct = distance(start, end);
 
-  if (direct / Math.max(length, 1) > 0.94) {
+  // Straight line detection
+  if (
+    direct / Math.max(pathLength, 1) > 0.94
+  ) {
     return {
       type: "line",
-      x1: start[0], y1: start[1],
-      x2: end[0], y2: end[1]
+      points: [
+        [start[0], start[1]],
+        [end[0], end[1]],
+      ],
     };
   }
 
-  // Closed paths: candidate circle
-  const closed = direct < diagonal * 0.20;
+  // Closed circular stroke detection
+  const closed = direct < diagonal * 0.2;
   const aspect = width / Math.max(height, 1);
 
   if (
     closed &&
     aspect > 0.7 &&
     aspect < 1.3 &&
-    length > diagonal * 2
+    pathLength > diagonal * 2
   ) {
     const cx = (minX + maxX) / 2;
     const cy = (minY + maxY) / 2;
     const radius = (width + height) / 4;
 
     const errors = points.map(p =>
-      Math.abs(distance(p, [cx, cy]) - radius)
+      Math.abs(
+        distance(p, [cx, cy]) - radius
+      )
     );
 
-    const averageError =
-      errors.reduce((a, b) => a + b, 0) /
+    const avgError =
+      errors.reduce((sum, x) => sum + x, 0) /
       errors.length;
 
-    if (averageError < radius * 0.22) {
+    if (avgError < radius * 0.22) {
       return {
         type: "circle",
-        x: cx, y: cy, radius
+        x: cx,
+        y: cy,
+        radius,
       };
     }
   }

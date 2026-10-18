@@ -1,87 +1,134 @@
 
 import {
-  createContext, useContext, useEffect,
-  useReducer, useState
+  createContext,
+  useContext,
+  useEffect,
+  useReducer,
+  useState,
 } from "react";
 
-const Context = createContext(null);
-const KEY = "inkflow-drawing-v2";
+const EditorContext = createContext(null);
+const STORAGE_KEY = "inkflow-editor-v3";
 
-function load() {
+function initialState() {
   try {
-    const data = JSON.parse(localStorage.getItem(KEY));
-    if (Array.isArray(data)) {
-      return { objects: data, past: [], future: [] };
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
+
+    if (saved && Array.isArray(saved.objects)) {
+      return {
+        objects: saved.objects,
+        past: [],
+        future: [],
+      };
     }
-  } catch (err) {
-    console.warn("Restore failed", err);
+  } catch (error) {
+    console.warn("Failed to restore editor:", error);
   }
-  return { objects: [], past: [], future: [] };
+
+  return {
+    objects: [],
+    past: [],
+    future: [],
+  };
 }
 
-function reducer(state, action) {
-  if (action.type === "UNDO") {
-    if (!state.past.length) return state;
-    return {
-      objects: state.past.at(-1),
-      past: state.past.slice(0, -1),
-      future: [state.objects, ...state.future]
-    };
-  }
-
-  if (action.type === "REDO") {
-    if (!state.future.length) return state;
-    return {
-      objects: state.future[0],
-      past: [...state.past, state.objects],
-      future: state.future.slice(1)
-    };
-  }
-
-  let objects = state.objects;
-
-  switch (action.type) {
-    case "ADD":
-      objects = [...objects, action.payload];
-      break;
-
-    case "REMOVE":
-      objects = objects.filter(
-        item => item.id !== action.payload
-      );
-      break;
-
-    case "REPLACE":
-        if (
-            JSON.stringify(action.payload) ===
-            JSON.stringify(state.objects)
-        ) {
-            return state;
-        }
-
-        objects = action.payload;
-        break;
-
-    case "CLEAR":
-      objects = [];
-      break;
-
-    default:
-      return state;
-  }
-
+function withHistory(state, objects) {
   if (objects === state.objects) return state;
 
   return {
     objects,
     past: [...state.past, state.objects].slice(-50),
-    future: []
+    future: [],
   };
+}
+
+function editorReducer(state, action) {
+  switch (action.type) {
+    case "ADD":
+      return withHistory(state, [
+        ...state.objects,
+        action.payload,
+      ]);
+
+    case "ADD_BACKGROUND":
+      return withHistory(state, [
+        action.payload,
+        ...state.objects,
+      ]);
+
+    case "UPDATE": {
+      const current = state.objects.find(
+        obj => obj.id === action.payload.id
+      );
+
+      if (!current || JSON.stringify(current) ===
+        JSON.stringify(action.payload)) {
+        return state;
+      }
+
+      return withHistory(
+        state,
+        state.objects.map(obj =>
+          obj.id === action.payload.id
+            ? action.payload
+            : obj
+        )
+      );
+    }
+
+    case "DELETE": {
+      if (!state.objects.some(
+        obj => obj.id === action.payload
+      )) return state;
+
+      return withHistory(
+        state,
+        state.objects.filter(
+          obj => obj.id !== action.payload
+        )
+      );
+    }
+
+    case "REPLACE":
+      if (
+        JSON.stringify(state.objects) ===
+        JSON.stringify(action.payload)
+      ) return state;
+
+      return withHistory(state, action.payload);
+
+    case "CLEAR":
+      if (!state.objects.length) return state;
+      return withHistory(state, []);
+
+    case "UNDO":
+      if (!state.past.length) return state;
+
+      return {
+        objects: state.past.at(-1),
+        past: state.past.slice(0, -1),
+        future: [state.objects, ...state.future],
+      };
+
+    case "REDO":
+      if (!state.future.length) return state;
+
+      return {
+        objects: state.future[0],
+        past: [...state.past, state.objects],
+        future: state.future.slice(1),
+      };
+
+    default:
+      return state;
+  }
 }
 
 export function EditorProvider({ children }) {
   const [state, dispatch] = useReducer(
-    reducer, undefined, load
+    editorReducer,
+    undefined,
+    initialState
   );
 
   const [tool, setTool] = useState("pen");
@@ -89,46 +136,139 @@ export function EditorProvider({ children }) {
   const [size, setSize] = useState(4);
   const [zoom, setZoom] = useState(1);
   const [autoShape, setAutoShape] = useState(true);
+  const [selectedImageId, setSelectedImageId] = useState(null);
+  const [saveStatus, setSaveStatus] = useState("saved");
 
   useEffect(() => {
+    setSaveStatus("saving");
+
     try {
       localStorage.setItem(
-        KEY, JSON.stringify(state.objects)
+        STORAGE_KEY,
+        JSON.stringify({
+          objects: state.objects,
+        })
       );
-    } catch (err) {
-      console.error("Save failed", err);
+
+      setSaveStatus("saved");
+    } catch (error) {
+      console.error("Auto-save failed:", error);
+      setSaveStatus("error");
     }
   }, [state.objects]);
 
-  const add = obj =>
+  function add(obj) {
     dispatch({ type: "ADD", payload: obj });
+  }
 
-  const remove = id =>
-    dispatch({ type: "REMOVE", payload: id });
+  function addBackground(obj) {
+    dispatch({
+      type: "ADD_BACKGROUND",
+      payload: obj,
+    });
+  }
 
-  const replace = objects =>
-    dispatch({ type: "REPLACE", payload: objects });
+  function updateObject(obj) {
+    dispatch({
+      type: "UPDATE",
+      payload: obj,
+    });
+  }
 
-  const undo = () => dispatch({ type: "UNDO" });
-  const redo = () => dispatch({ type: "REDO" });
-  const clear = () => dispatch({ type: "CLEAR" });
+  function deleteObject(id) {
+    dispatch({
+      type: "DELETE",
+      payload: id,
+    });
+
+    setSelectedImageId(current =>
+      current === id ? null : current
+    );
+  }
+
+  function duplicateObject(obj) {
+    const duplicate = {
+      ...obj,
+      id: crypto.randomUUID(),
+      x: (obj.x || 0) + 25,
+      y: (obj.y || 0) + 25,
+    };
+
+    add(duplicate);
+    setSelectedImageId(duplicate.id);
+  }
+
+  function replace(objects) {
+    dispatch({
+      type: "REPLACE",
+      payload: objects,
+    });
+  }
+
+  function undo() {
+    dispatch({ type: "UNDO" });
+    setSelectedImageId(null);
+  }
+
+  function redo() {
+    dispatch({ type: "REDO" });
+    setSelectedImageId(null);
+  }
+
+  function clear() {
+    dispatch({ type: "CLEAR" });
+    setSelectedImageId(null);
+  }
 
   return (
-    <Context.Provider value={{
-      ...state,
-      tool, setTool, color, setColor,
-      size, setSize, zoom, setZoom,
-      autoShape, setAutoShape,
-      add, remove, replace,
-      undo, redo, clear
-    }}>
+    <EditorContext.Provider
+      value={{
+        ...state,
+
+        tool,
+        setTool,
+
+        color,
+        setColor,
+
+        size,
+        setSize,
+
+        zoom,
+        setZoom,
+
+        autoShape,
+        setAutoShape,
+
+        selectedImageId,
+        setSelectedImageId,
+
+        saveStatus,
+
+        add,
+        addBackground,
+        updateObject,
+        deleteObject,
+        duplicateObject,
+        replace,
+        undo,
+        redo,
+        clear,
+      }}
+    >
       {children}
-    </Context.Provider>
+    </EditorContext.Provider>
   );
 }
 
 export function useEditor() {
-  const ctx = useContext(Context);
-  if (!ctx) throw new Error("EditorProvider missing");
-  return ctx;
+  const context = useContext(EditorContext);
+
+  if (!context) {
+    throw new Error(
+      "useEditor must be used inside EditorProvider"
+    );
+  }
+
+  return context;
 }
