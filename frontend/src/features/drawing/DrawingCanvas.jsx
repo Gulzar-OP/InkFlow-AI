@@ -8,13 +8,13 @@ import {
 import {
   Stage,
   Layer,
-  Rect,
   Path,
   Line,
   Circle,
 } from "react-konva";
 
 import { useEditor } from "../../context/EditorContext";
+
 import {
   PAGE_WIDTH as W,
   PAGE_HEIGHT as H,
@@ -24,10 +24,10 @@ import {
 
 import { recognizeShape } from "./shapeUtils";
 import EditableImage from "../images/EditableImage";
+import PaperBackground from "../../components/notebook/PaperBackground";
 
-function pointInside(point, polygon) {
+function pointInside([x, y], polygon) {
   let inside = false;
-  const [x, y] = point;
 
   for (
     let i = 0, j = polygon.length - 1;
@@ -37,47 +37,38 @@ function pointInside(point, polygon) {
     const a = polygon[i];
     const b = polygon[j];
 
-    const intersects =
+    if (
       (a[1] > y) !== (b[1] > y) &&
-      x <
-        ((b[0] - a[0]) * (y - a[1])) /
-          ((b[1] - a[1]) || 0.00001) +
-          a[0];
-
-    if (intersects) inside = !inside;
+      x < ((b[0] - a[0]) * (y - a[1])) /
+        (b[1] - a[1]) + a[0]
+    ) {
+      inside = !inside;
+    }
   }
 
   return inside;
 }
 
-function objectCenter(obj) {
-  if (obj.type === "circle") {
-    return [obj.x, obj.y];
-  }
-
-  if (obj.type === "image") {
+function centerOf(obj) {
+  if (obj.type === "circle" || obj.type === "image") {
     return [obj.x, obj.y];
   }
 
   const points = obj.points || [];
-
   if (!points.length) return [0, 0];
 
   const x = points.reduce(
     (sum, p) => sum + p[0], 0
-  );
+  ) / points.length;
 
   const y = points.reduce(
     (sum, p) => sum + p[1], 0
-  );
+  ) / points.length;
 
-  return [
-    x / points.length,
-    y / points.length,
-  ];
+  return [x, y];
 }
 
-function moveObject(obj, dx, dy) {
+function translateObject(obj, dx, dy) {
   if (obj.type === "circle" || obj.type === "image") {
     return {
       ...obj,
@@ -98,16 +89,11 @@ function moveObject(obj, dx, dy) {
   };
 }
 
-function splitStrokeAt(
-  points,
-  eraserPoint,
-  radius
-) {
-  const segments = [];
+function splitStroke(points, center, radius) {
+  let changed = false;
   let current = [];
-  let erased = false;
+  const segments = [];
 
-  // Densify long stroke segments before splitting
   const sampled = [];
 
   for (let i = 0; i < points.length; i++) {
@@ -119,15 +105,15 @@ function splitStrokeAt(
     const a = points[i - 1];
     const b = points[i];
 
-    const distance = Math.hypot(
+    const length = Math.hypot(
       b[0] - a[0],
       b[1] - a[1]
     );
 
-    const steps = Math.max(1, Math.ceil(distance / 3));
+    const steps = Math.max(1, Math.ceil(length / 3));
 
-    for (let j = 1; j <= steps; j++) {
-      const t = j / steps;
+    for (let step = 1; step <= steps; step++) {
+      const t = step / steps;
 
       sampled.push([
         a[0] + (b[0] - a[0]) * t,
@@ -139,14 +125,13 @@ function splitStrokeAt(
   }
 
   for (const point of sampled) {
-    const hit =
-      Math.hypot(
-        point[0] - eraserPoint[0],
-        point[1] - eraserPoint[1]
-      ) <= radius;
+    const hit = Math.hypot(
+      point[0] - center[0],
+      point[1] - center[1]
+    ) <= radius;
 
     if (hit) {
-      erased = true;
+      changed = true;
 
       if (current.length) {
         segments.push(current);
@@ -159,37 +144,30 @@ function splitStrokeAt(
 
   if (current.length) segments.push(current);
 
-  return {
-    changed: erased,
-    segments,
-  };
+  return { changed, segments };
 }
 
-function eraseAt(objects, point, radius = 12) {
+function eraseAt(objects, point, radius) {
   let changed = false;
-  const next = [];
+  const result = [];
 
   for (const obj of objects) {
-    // Images are not erased by drawing eraser
     if (obj.type === "image") {
-      next.push(obj);
+      result.push(obj);
       continue;
     }
 
     if (obj.type === "circle") {
-      const distance = Math.hypot(
+      const d = Math.hypot(
         point[0] - obj.x,
         point[1] - obj.y
       );
 
-      if (
-        Math.abs(distance - obj.radius) <
-        radius + obj.size / 2
-      ) {
-        changed = true;
-      } else {
-        next.push(obj);
-      }
+      const hit = Math.abs(d - obj.radius) <=
+        radius + obj.size / 2;
+
+      if (hit) changed = true;
+      else result.push(obj);
 
       continue;
     }
@@ -197,7 +175,25 @@ function eraseAt(objects, point, radius = 12) {
     const points = obj.points || [];
 
     if (!points.length) {
-      next.push(obj);
+      result.push(obj);
+      continue;
+    }
+
+    const hit = points.some((p, index) =>
+      distanceToSegment(
+        point,
+        p,
+        points[index + 1] || p
+      ) <= radius + (obj.size || 4) / 2
+    );
+
+    if (!hit) {
+      result.push(obj);
+      continue;
+    }
+
+    if (obj.type === "line") {
+      changed = true;
       continue;
     }
 
@@ -205,74 +201,35 @@ function eraseAt(objects, point, radius = 12) {
       obj.type === "pen" ||
       obj.type === "highlighter"
     ) {
-      // Quick hit check
-      let intersects = false;
-
-      for (let i = 0; i < points.length; i++) {
-        const a = points[i];
-        const b = points[i + 1] || a;
-
-        if (
-          distanceToSegment(point, a, b) <
-          radius + obj.size / 2
-        ) {
-          intersects = true;
-          break;
-        }
-      }
-
-      if (!intersects) {
-        next.push(obj);
-        continue;
-      }
-
-      const result = splitStrokeAt(
+      const split = splitStroke(
         points,
         point,
         radius + obj.size / 2
       );
 
-      if (!result.changed) {
-        next.push(obj);
-        continue;
-      }
-
-      changed = true;
-
-      for (const segment of result.segments) {
-        if (!segment.length) continue;
-
-        next.push({
-          ...obj,
-          id: crypto.randomUUID(),
-          points: segment,
-        });
-      }
-
-      continue;
-    }
-
-    if (obj.type === "line") {
-      const a = points[0];
-      const b = points.at(-1);
-
-      if (
-        a && b &&
-        distanceToSegment(point, a, b) <=
-          radius + obj.size / 2
-      ) {
+      if (split.changed) {
         changed = true;
+
+        for (const segment of split.segments) {
+          if (!segment.length) continue;
+
+          result.push({
+            ...obj,
+            id: crypto.randomUUID(),
+            points: segment,
+          });
+        }
       } else {
-        next.push(obj);
+        result.push(obj);
       }
 
       continue;
     }
 
-    next.push(obj);
+    result.push(obj);
   }
 
-  return changed ? next : objects;
+  return changed ? result : objects;
 }
 
 function RenderObject({ obj }) {
@@ -317,7 +274,10 @@ function RenderObject({ obj }) {
   );
 }
 
-export default function DrawingCanvas({ exportRef }) {
+export default function DrawingCanvas({
+  exportRef,
+  template = "blank",
+}) {
   const wrapperRef = useRef(null);
   const stageRef = useRef(null);
   const sessionRef = useRef(null);
@@ -336,8 +296,7 @@ export default function DrawingCanvas({ exportRef }) {
   const [preview, setPreview] = useState(null);
 
   useEffect(() => {
-    const element = wrapperRef.current;
-    if (!element) return;
+    if (!wrapperRef.current) return;
 
     const observer = new ResizeObserver(entries => {
       setAvailableWidth(
@@ -345,7 +304,7 @@ export default function DrawingCanvas({ exportRef }) {
       );
     });
 
-    observer.observe(element);
+    observer.observe(wrapperRef.current);
 
     return () => observer.disconnect();
   }, []);
@@ -358,36 +317,20 @@ export default function DrawingCanvas({ exportRef }) {
     };
   }, []);
 
-  const baseScale = Math.min(
-    1,
-    availableWidth / W
-  );
-
-  const scale = baseScale * editor.zoom;
-
-  const {
-    objects,
-    tool,
-    selectedImageId,
-    setSelectedImageId,
-    updateObject,
-  } = editor;
+  const scale =
+    Math.min(1, availableWidth / W) * editor.zoom;
 
   function getPoint(e) {
-    const pos =
-      stageRef.current?.getPointerPosition();
+    const pos = stageRef.current?.getPointerPosition();
 
     if (!pos) return null;
-
-    const pressure =
-      e.evt.pointerType === "pen"
-        ? Math.max(0.01, e.evt.pressure || 0.5)
-        : 0.5;
 
     return [
       pos.x / scale,
       pos.y / scale,
-      pressure,
+      e.evt.pointerType === "pen"
+        ? Math.max(0.01, e.evt.pressure || 0.5)
+        : 0.5,
     ];
   }
 
@@ -397,8 +340,7 @@ export default function DrawingCanvas({ exportRef }) {
     frameRef.current = requestAnimationFrame(() => {
       frameRef.current = null;
 
-      const active = sessionRef.current;
-      if (!active || active !== session) return;
+      if (sessionRef.current !== session) return;
 
       setDraft({
         id: "draft",
@@ -410,33 +352,27 @@ export default function DrawingCanvas({ exportRef }) {
     });
   }
 
-  function down(e) {
+  function handleDown(e) {
     if (sessionRef.current) return;
 
     const state = latestRef.current;
     const mode = state.tool;
 
     if (mode === "image") {
-      if (
-        e.target === e.target.getStage() ||
-        e.target.getClassName() === "Rect"
-      ) {
+      if (e.target.getClassName() === "Stage") {
         state.setSelectedImageId(null);
       }
       return;
     }
 
     if (![
-      "pen",
-      "highlighter",
-      "eraser",
-      "lasso",
-      "move",
+      "pen", "highlighter", "eraser", "lasso", "move"
     ].includes(mode)) return;
 
-    if (e.evt.button !== undefined && e.evt.button !== 0) {
-      return;
-    }
+    if (
+      e.evt.button !== undefined &&
+      e.evt.button !== 0
+    ) return;
 
     const point = getPoint(e);
     if (!point) return;
@@ -446,17 +382,15 @@ export default function DrawingCanvas({ exportRef }) {
       point[1] < 0 || point[1] > H
     ) return;
 
-    if (mode === "move" && !selection.length) {
-      return;
-    }
+    if (mode === "move" && !selection.length) return;
 
     const session = {
       pointerId: e.evt.pointerId,
       mode,
       points: [point],
       start: point,
-      original: state.objects,
       selected: [...selection],
+      original: state.objects,
       color: state.color,
       size: mode === "highlighter"
         ? Math.max(14, state.size * 4)
@@ -470,28 +404,26 @@ export default function DrawingCanvas({ exportRef }) {
         e.evt.pointerId
       );
     } catch {
-      // Pointer capture may be handled by canvas
+      // Browser may handle pointer capture itself
     }
 
     if (mode === "eraser") {
-      const next = eraseAt(
-        session.original,
+      const result = eraseAt(
+        state.objects,
         point,
         12 / scale
       );
 
-      previewRef.current = next;
-      setPreview(next);
-    } else if (
-      mode === "pen" ||
-      mode === "highlighter" ||
-      mode === "lasso"
-    ) {
+      previewRef.current = result;
+      setPreview(result);
+    } else if ([
+      "pen", "highlighter", "lasso"
+    ].includes(mode)) {
       queueDraft(session);
     }
   }
 
-  function move(e) {
+  function handleMove(e) {
     const session = sessionRef.current;
 
     if (
@@ -502,11 +434,9 @@ export default function DrawingCanvas({ exportRef }) {
     const point = getPoint(e);
     if (!point) return;
 
-    if (
-      session.mode === "pen" ||
-      session.mode === "highlighter" ||
-      session.mode === "lasso"
-    ) {
+    if ([
+      "pen", "highlighter", "lasso"
+    ].includes(session.mode)) {
       session.points.push(point);
       queueDraft(session);
       return;
@@ -516,14 +446,14 @@ export default function DrawingCanvas({ exportRef }) {
       const current =
         previewRef.current || session.original;
 
-      const next = eraseAt(
+      const result = eraseAt(
         current,
         point,
         12 / scale
       );
 
-      previewRef.current = next;
-      setPreview(next);
+      previewRef.current = result;
+      setPreview(result);
       return;
     }
 
@@ -531,18 +461,18 @@ export default function DrawingCanvas({ exportRef }) {
       const dx = point[0] - session.start[0];
       const dy = point[1] - session.start[1];
 
-      const moved = session.original.map(obj =>
+      const result = session.original.map(obj =>
         session.selected.includes(obj.id)
-          ? moveObject(obj, dx, dy)
+          ? translateObject(obj, dx, dy)
           : obj
       );
 
-      previewRef.current = moved;
-      setPreview(moved);
+      previewRef.current = result;
+      setPreview(result);
     }
   }
 
-  function finish(e, cancelled = false) {
+  function handleFinish(e, cancelled = false) {
     const session = sessionRef.current;
 
     if (
@@ -557,20 +487,18 @@ export default function DrawingCanvas({ exportRef }) {
 
       if (
         point &&
-        (session.mode === "pen" ||
-          session.mode === "highlighter" ||
-          session.mode === "lasso")
+        ["pen", "highlighter", "lasso"].includes(
+          session.mode
+        )
       ) {
         session.points.push(point);
       }
 
-      if (
-        session.mode === "pen" ||
-        session.mode === "highlighter"
-      ) {
+      if ([
+        "pen", "highlighter"
+      ].includes(session.mode)) {
         const shape =
-          session.mode === "pen" &&
-          state.autoShape
+          session.mode === "pen" && state.autoShape
             ? recognizeShape(session.points)
             : null;
 
@@ -587,13 +515,13 @@ export default function DrawingCanvas({ exportRef }) {
 
       if (
         session.mode === "lasso" &&
-        session.points.length >= 3
+        session.points.length > 2
       ) {
         const ids = state.objects
           .filter(obj =>
             !obj.locked &&
             pointInside(
-              objectCenter(obj),
+              centerOf(obj),
               session.points
             )
           )
@@ -601,23 +529,15 @@ export default function DrawingCanvas({ exportRef }) {
 
         setSelection(ids);
 
-        // Automatically switch to Move
         if (ids.length) state.setTool("move");
       }
 
       if (
-        session.mode === "eraser" ||
-        session.mode === "move"
+        ["eraser", "move"].includes(session.mode) &&
+        previewRef.current &&
+        previewRef.current !== session.original
       ) {
-        const result = previewRef.current;
-
-        if (
-          result &&
-          JSON.stringify(result) !==
-            JSON.stringify(session.original)
-        ) {
-          state.replace(result);
-        }
+        state.replace(previewRef.current);
       }
     }
 
@@ -629,27 +549,24 @@ export default function DrawingCanvas({ exportRef }) {
       frameRef.current = null;
     }
 
-    setPreview(null);
     setDraft(null);
+    setPreview(null);
   }
 
   useEffect(() => {
-    if (
-      editor.tool !== "move" &&
-      editor.tool !== "lasso"
-    ) {
+    if (!["lasso", "move"].includes(editor.tool)) {
       setSelection([]);
     }
   }, [editor.tool]);
 
-  const displayedObjects = preview || objects;
+  const displayedObjects = preview || editor.objects;
 
   return (
     <div
       ref={wrapperRef}
       className="w-full"
     >
-      <div className="mx-auto w-fit overflow-hidden bg-white shadow-2xl">
+      <div className="mx-auto w-fit overflow-hidden bg-white shadow-xl">
         <Stage
           ref={node => {
             stageRef.current = node;
@@ -659,19 +576,16 @@ export default function DrawingCanvas({ exportRef }) {
           height={H * scale}
           scaleX={scale}
           scaleY={scale}
-          onPointerDown={down}
-          onPointerMove={move}
-          onPointerUp={e => finish(e)}
-          onPointerCancel={e => finish(e, true)}
+          onPointerDown={handleDown}
+          onPointerMove={handleMove}
+          onPointerUp={handleFinish}
+          onPointerCancel={e =>
+            handleFinish(e, true)
+          }
           style={{ touchAction: "none" }}
         >
           <Layer>
-            <Rect
-              width={W}
-              height={H}
-              fill="#ffffff"
-              listening
-            />
+            <PaperBackground template={template}/>
 
             {displayedObjects.map(obj => {
               if (obj.type === "image") {
@@ -680,13 +594,14 @@ export default function DrawingCanvas({ exportRef }) {
                     key={obj.id}
                     object={obj}
                     selected={
-                      tool === "image" &&
-                      selectedImageId === obj.id
+                      editor.tool === "image" &&
+                      editor.selectedImageId === obj.id
                     }
-                    onSelect={setSelectedImageId}
-                    onChange={updateObject}
+                    onSelect={editor.setSelectedImageId}
+                    onChange={editor.updateObject}
                     readOnly={
-                      tool !== "image" || obj.locked
+                      editor.tool !== "image" ||
+                      obj.locked
                     }
                   />
                 );

@@ -4,29 +4,15 @@ import {
   useContext,
   useEffect,
   useReducer,
+  useRef,
   useState,
 } from "react";
 
 const EditorContext = createContext(null);
-const STORAGE_KEY = "inkflow-editor-v3";
 
-function initialState() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
-
-    if (saved && Array.isArray(saved.objects)) {
-      return {
-        objects: saved.objects,
-        past: [],
-        future: [],
-      };
-    }
-  } catch (error) {
-    console.warn("Failed to restore editor:", error);
-  }
-
+function createState(objects = []) {
   return {
-    objects: [],
+    objects,
     past: [],
     future: [],
   };
@@ -42,7 +28,7 @@ function withHistory(state, objects) {
   };
 }
 
-function editorReducer(state, action) {
+function reducer(state, action) {
   switch (action.type) {
     case "ADD":
       return withHistory(state, [
@@ -57,14 +43,18 @@ function editorReducer(state, action) {
       ]);
 
     case "UPDATE": {
-      const current = state.objects.find(
+      const index = state.objects.findIndex(
         obj => obj.id === action.payload.id
       );
 
-      if (!current || JSON.stringify(current) ===
-        JSON.stringify(action.payload)) {
-        return state;
-      }
+      if (index === -1) return state;
+
+      const current = state.objects[index];
+
+      if (
+        JSON.stringify(current) ===
+        JSON.stringify(action.payload)
+      ) return state;
 
       return withHistory(
         state,
@@ -124,11 +114,15 @@ function editorReducer(state, action) {
   }
 }
 
-export function EditorProvider({ children }) {
+export function EditorProvider({
+  children,
+  initialObjects = [],
+  onObjectsChange,
+}) {
   const [state, dispatch] = useReducer(
-    editorReducer,
-    undefined,
-    initialState
+    reducer,
+    initialObjects,
+    createState
   );
 
   const [tool, setTool] = useState("pen");
@@ -136,29 +130,29 @@ export function EditorProvider({ children }) {
   const [size, setSize] = useState(4);
   const [zoom, setZoom] = useState(1);
   const [autoShape, setAutoShape] = useState(true);
-  const [selectedImageId, setSelectedImageId] = useState(null);
-  const [saveStatus, setSaveStatus] = useState("saved");
+  const [selectedImageId, setSelectedImageId] =
+    useState(null);
+
+  // Avoid calling save during initial page mount.
+  const firstRender = useRef(true);
+  const onChangeRef = useRef(onObjectsChange);
+
+  onChangeRef.current = onObjectsChange;
 
   useEffect(() => {
-    setSaveStatus("saving");
-
-    try {
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({
-          objects: state.objects,
-        })
-      );
-
-      setSaveStatus("saved");
-    } catch (error) {
-      console.error("Auto-save failed:", error);
-      setSaveStatus("error");
+    if (firstRender.current) {
+      firstRender.current = false;
+      return;
     }
+
+    onChangeRef.current?.(state.objects);
   }, [state.objects]);
 
   function add(obj) {
-    dispatch({ type: "ADD", payload: obj });
+    dispatch({
+      type: "ADD",
+      payload: obj,
+    });
   }
 
   function addBackground(obj) {
@@ -187,15 +181,14 @@ export function EditorProvider({ children }) {
   }
 
   function duplicateObject(obj) {
-    const duplicate = {
-      ...obj,
-      id: crypto.randomUUID(),
-      x: (obj.x || 0) + 25,
-      y: (obj.y || 0) + 25,
-    };
+    const clone = structuredClone(obj);
 
-    add(duplicate);
-    setSelectedImageId(duplicate.id);
+    clone.id = crypto.randomUUID();
+    clone.x = (clone.x || 0) + 25;
+    clone.y = (clone.y || 0) + 25;
+
+    add(clone);
+    setSelectedImageId(clone.id);
   }
 
   function replace(objects) {
@@ -224,27 +217,18 @@ export function EditorProvider({ children }) {
     <EditorContext.Provider
       value={{
         ...state,
-
         tool,
         setTool,
-
         color,
         setColor,
-
         size,
         setSize,
-
         zoom,
         setZoom,
-
         autoShape,
         setAutoShape,
-
         selectedImageId,
         setSelectedImageId,
-
-        saveStatus,
-
         add,
         addBackground,
         updateObject,
@@ -266,7 +250,7 @@ export function useEditor() {
 
   if (!context) {
     throw new Error(
-      "useEditor must be used inside EditorProvider"
+      "useEditor requires EditorProvider"
     );
   }
 

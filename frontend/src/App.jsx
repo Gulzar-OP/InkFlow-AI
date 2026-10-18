@@ -7,7 +7,7 @@ import {
 } from "react-router-dom";
 
 import { ThemeProvider } from "./context/ThemeContext";
-import { EditorProvider } from "./context/EditorContext";
+import { NotebookProvider } from "./context/NotebookContext";
 
 import LandingPage from "./pages/LandingPage";
 import DashboardPage from "./pages/DashboardPage";
@@ -16,7 +16,7 @@ import EditorPage from "./pages/EditorPage";
 export default function App() {
   return (
     <ThemeProvider>
-      <EditorProvider>
+      <NotebookProvider>
         <BrowserRouter>
           <Routes>
             <Route
@@ -30,17 +30,26 @@ export default function App() {
             />
 
             <Route
-              path="/editor"
+              path="/editor/:notebookId/:pageId"
               element={<EditorPage />}
             />
 
             <Route
+              path="/editor"
+              element={
+                <Navigate to="/dashboard" replace />
+              }
+            />
+
+            <Route
               path="*"
-              element={<Navigate to="/" replace />}
+              element={
+                <Navigate to="/" replace />
+              }
             />
           </Routes>
         </BrowserRouter>
-      </EditorProvider>
+      </NotebookProvider>
     </ThemeProvider>
   );
 }
