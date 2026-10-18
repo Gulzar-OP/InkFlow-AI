@@ -1,11 +1,13 @@
 
 import { useEffect, useRef, useState } from "react";
+
 import {
   Stage, Layer, Rect, Line, Circle, Ellipse,
-  Arrow, Path, Text, Group
+  Arrow, Path, Text, Group, Transformer,
 } from "react-konva";
 
 import { useEditor } from "../../context/EditorContext";
+
 import {
   PAGE_WIDTH as W,
   PAGE_HEIGHT as H,
@@ -15,87 +17,178 @@ import {
 } from "./StrokeUtils";
 
 import { recognizeShape } from "./shapeUtils";
-import { SHAPE_TYPES, getShapeGeometry, flatShapePoints } from "./shapeGeometry";
+
+import {
+  SHAPE_TYPES,
+  getShapeGeometry,
+  flatShapePoints,
+} from "./shapeGeometry";
+
 import PaperBackground from "../../components/notebook/PaperBackground";
 import EditableImage from "../images/EditableImage";
 import EditableTextBox from "./EditableTextBox";
 
 const uid = () => crypto.randomUUID();
-const DRAW_TOOLS = ["pen", "highlighter", "shape", "lasso", "ruler"];
 
-function inside([x, y], polygon) {
-  let result = false;
+const DRAW_TOOLS = [
+  "pen", "highlighter", "shape", "lasso", "ruler"
+];
 
-  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+function isShape(obj) {
+  return SHAPE_TYPES.has(obj.type);
+}
+
+function getShapeCenter(obj) {
+  if (obj.type === "circle") {
+    return [obj.x, obj.y];
+  }
+
+  const points = obj.points || [];
+  if (!points.length) return [0, 0];
+
+  const a = points[0];
+  const b = points.at(-1);
+
+  return [
+    (a[0] + b[0]) / 2,
+    (a[1] + b[1]) / 2,
+  ];
+}
+
+function getTransform(obj) {
+  return {
+    dx: obj.transform?.dx || 0,
+    dy: obj.transform?.dy || 0,
+    scaleX: obj.transform?.scaleX ?? 1,
+    scaleY: obj.transform?.scaleY ?? 1,
+    rotation: obj.transform?.rotation || 0,
+  };
+}
+
+function pointInside([x, y], polygon) {
+  let inside = false;
+
+  for (
+    let i = 0, j = polygon.length - 1;
+    i < polygon.length;
+    j = i++
+  ) {
     const a = polygon[i];
     const b = polygon[j];
 
-    if ((a[1] > y) !== (b[1] > y) &&
-        x < (b[0] - a[0]) * (y - a[1]) /
-          (b[1] - a[1]) + a[0]) {
-      result = !result;
+    if (
+      (a[1] > y) !== (b[1] > y) &&
+      x < ((b[0] - a[0]) * (y - a[1])) /
+        (b[1] - a[1]) + a[0]
+    ) {
+      inside = !inside;
     }
   }
 
-  return result;
+  return inside;
 }
 
-function center(obj) {
-  if (["circle", "image", "text", "sticker"].includes(obj.type)) {
+function objectCenter(obj) {
+  if (isShape(obj)) {
+    const [x, y] = getShapeCenter(obj);
+    const t = getTransform(obj);
+
+    return [x + t.dx, y + t.dy];
+  }
+
+  if (["image", "text", "sticker"].includes(obj.type)) {
     return [obj.x, obj.y];
   }
 
   if (obj.type === "ruler") {
-    return [(obj.x1 + obj.x2) / 2, (obj.y1 + obj.y2) / 2];
+    return [
+      (obj.x1 + obj.x2) / 2,
+      (obj.y1 + obj.y2) / 2,
+    ];
   }
 
-  const pts = obj.points || [];
-  if (!pts.length) return [0, 0];
+  const points = obj.points || [];
+
+  if (!points.length) return [0, 0];
 
   return [
-    pts.reduce((n, p) => n + p[0], 0) / pts.length,
-    pts.reduce((n, p) => n + p[1], 0) / pts.length,
+    points.reduce((sum, p) => sum + p[0], 0) /
+      points.length,
+    points.reduce((sum, p) => sum + p[1], 0) /
+      points.length,
   ];
 }
 
-function translate(obj, dx, dy) {
-  if (obj.type === "ruler") {
+function translateObject(obj, dx, dy) {
+  if (isShape(obj)) {
+    const t = getTransform(obj);
+
     return {
       ...obj,
-      x1: obj.x1 + dx, y1: obj.y1 + dy,
-      x2: obj.x2 + dx, y2: obj.y2 + dy,
+      transform: {
+        ...t,
+        dx: t.dx + dx,
+        dy: t.dy + dy,
+      },
     };
   }
 
-  if (obj.points) {
+  if (obj.type === "ruler") {
+    return {
+      ...obj,
+      x1: obj.x1 + dx,
+      y1: obj.y1 + dy,
+      x2: obj.x2 + dx,
+      y2: obj.y2 + dy,
+    };
+  }
+
+  if (Array.isArray(obj.points)) {
     return {
       ...obj,
       points: obj.points.map(p => [
-        p[0] + dx, p[1] + dy, p[2] ?? 0.5,
+        p[0] + dx,
+        p[1] + dy,
+        p[2] ?? 0.5,
       ]),
     };
   }
 
   return {
     ...obj,
-    x: obj.x + dx,
-    y: obj.y + dy,
+    x: (obj.x || 0) + dx,
+    y: (obj.y || 0) + dy,
   };
 }
 
-function erase(objects, point, radius) {
+function eraseAt(objects, point, radius) {
   let changed = false;
 
-  const result = objects.flatMap(obj => {
-    if (obj.locked || obj.type === "image") return [obj];
+  const next = objects.flatMap(obj => {
+    if (obj.locked || obj.type === "image") {
+      return [obj];
+    }
 
     const threshold = radius + (obj.size || 3) / 2;
 
-    if (obj.type === "circle") {
-      const hit = Math.abs(
-        Math.hypot(point[0] - obj.x, point[1] - obj.y) -
-        obj.radius
-      ) <= threshold;
+    if (isShape(obj)) {
+      const [x, y] = objectCenter(obj);
+      const t = getTransform(obj);
+
+      const g = obj.type === "circle"
+        ? {
+            rx: obj.radius,
+            ry: obj.radius,
+          }
+        : getShapeGeometry(obj);
+
+      const rx = Math.max(8, g.rx * Math.abs(t.scaleX));
+      const ry = Math.max(8, g.ry * Math.abs(t.scaleY));
+
+      // Prototype: object-level eraser via approximate bounds.
+      const hit =
+        Math.abs(point[0] - x) <= rx + threshold &&
+        Math.abs(point[1] - y) <= ry + threshold;
 
       if (hit) changed = true;
       return hit ? [] : [obj];
@@ -128,7 +221,9 @@ function erase(objects, point, radius) {
 
     const hit = points.some((p, i) =>
       distanceToSegment(
-        point, p, points[i + 1] || p
+        point,
+        p,
+        points[i + 1] || p
       ) <= threshold
     );
 
@@ -139,18 +234,23 @@ function erase(objects, point, radius) {
       return [];
     }
 
+    // Partial eraser for freehand strokes.
     const sampled = [points[0]];
 
     for (let i = 1; i < points.length; i++) {
       const a = points[i - 1];
       const b = points[i];
-      const distance = Math.hypot(
-        b[0] - a[0], b[1] - a[1]
+
+      const length = Math.hypot(
+        b[0] - a[0],
+        b[1] - a[1]
       );
-      const steps = Math.max(1, Math.ceil(distance / 3));
+
+      const steps = Math.max(1, Math.ceil(length / 3));
 
       for (let j = 1; j <= steps; j++) {
         const t = j / steps;
+
         sampled.push([
           a[0] + (b[0] - a[0]) * t,
           a[1] + (b[1] - a[1]) * t,
@@ -160,46 +260,48 @@ function erase(objects, point, radius) {
       }
     }
 
-    let section = [];
-    const pieces = [];
+    const parts = [];
+    let part = [];
     let removed = false;
 
     for (const p of sampled) {
-      const near = Math.hypot(
-        p[0] - point[0],
-        p[1] - point[1]
-      ) <= threshold;
+      const near =
+        Math.hypot(
+          p[0] - point[0],
+          p[1] - point[1]
+        ) <= threshold;
 
       if (near) {
         removed = true;
-        if (section.length) pieces.push(section);
-        section = [];
+
+        if (part.length) parts.push(part);
+        part = [];
       } else {
-        section.push(p);
+        part.push(p);
       }
     }
 
-    if (section.length) pieces.push(section);
+    if (part.length) parts.push(part);
     if (!removed) return [obj];
 
     changed = true;
 
-    return pieces.map(part => ({
+    return parts.map(points => ({
       ...obj,
       id: uid(),
-      points: part,
+      points,
     }));
   });
 
-  return changed ? result : objects;
+  return changed ? next : objects;
 }
 
-export function ShapeNode({ obj }) {
+function ShapeNode({ obj, interactive = false }) {
   const style = {
     stroke: obj.color || "#1e293b",
     strokeWidth: obj.size || 3,
     fill: obj.fill || undefined,
-    listening: false,
+    listening: interactive,
     lineCap: "round",
     lineJoin: "round",
   };
@@ -218,8 +320,9 @@ export function ShapeNode({ obj }) {
   if (SHAPE_TYPES.has(obj.type)) {
     const g = getShapeGeometry(obj);
 
-    if (obj.type === "rectangle" ||
-        obj.type === "rounded-rectangle") {
+    if (["rectangle", "rounded-rectangle"].includes(
+      obj.type
+    )) {
       return (
         <Rect
           x={g.x}
@@ -247,38 +350,45 @@ export function ShapeNode({ obj }) {
     }
 
     if (["arrow", "double-arrow"].includes(obj.type)) {
-      const arrowPoints = flatShapePoints(g);
       return (
         <Arrow
-          points={arrowPoints}
+          points={flatShapePoints(g)}
           pointerLength={14}
           pointerWidth={12}
-          pointerAtBeginning={obj.type === "double-arrow"}
+          pointerAtBeginning={
+            obj.type === "double-arrow"
+          }
           pointerAtEnding
           {...style}
-          fill={obj.color}
+          fill={obj.color || "#1e293b"}
         />
       );
     }
 
     if (obj.type === "cross") {
       return (
-        <Group listening={false}>
+        <Group listening={interactive}>
           <Line
-            points={[g.x, g.y, g.x + g.width, g.y + g.height]}
+            points={[
+              g.x, g.y,
+              g.x + g.width, g.y + g.height,
+            ]}
             {...style}
           />
           <Line
-            points={[g.x + g.width, g.y, g.x, g.y + g.height]}
+            points={[
+              g.x + g.width, g.y,
+              g.x, g.y + g.height,
+            ]}
             {...style}
           />
         </Group>
       );
     }
 
-    if (obj.type === "database" || obj.type === "cylinder") {
+    if (["database", "cylinder"].includes(obj.type)) {
       return (
-        <Group listening={false}>
+        <Group listening={interactive}>
           <Rect
             x={g.x}
             y={g.y + g.height * 0.13}
@@ -286,20 +396,18 @@ export function ShapeNode({ obj }) {
             height={g.height * 0.74}
             {...style}
           />
-          <Ellipse
-            x={g.cx}
-            y={g.y + g.height * 0.13}
-            radiusX={g.rx}
-            radiusY={g.height * 0.13}
-            {...style}
-          />
-          <Ellipse
-            x={g.cx}
-            y={g.y + g.height * 0.87}
-            radiusX={g.rx}
-            radiusY={g.height * 0.13}
-            {...style}
-          />
+
+          {[0.13, 0.87].map(value => (
+            <Ellipse
+              key={value}
+              x={g.cx}
+              y={g.y + g.height * value}
+              radiusX={g.rx}
+              radiusY={g.height * 0.13}
+              {...style}
+            />
+          ))}
+
           {obj.type === "database" && (
             <Ellipse
               x={g.cx}
@@ -308,7 +416,7 @@ export function ShapeNode({ obj }) {
               radiusY={g.height * 0.13}
               stroke={style.stroke}
               strokeWidth={style.strokeWidth}
-              fillEnabled={false}
+              listening={interactive}
             />
           )}
         </Group>
@@ -334,7 +442,10 @@ export function ShapeNode({ obj }) {
     return (
       <Group listening={false}>
         <Line
-          points={[obj.x1, obj.y1, obj.x2, obj.y2]}
+          points={[
+            obj.x1, obj.y1,
+            obj.x2, obj.y2,
+          ]}
           stroke={obj.color}
           strokeWidth={obj.size || 2}
         />
@@ -354,9 +465,9 @@ export function ShapeNode({ obj }) {
       <Text
         x={obj.x}
         y={obj.y}
-        text={obj.text}
-        fontSize={obj.fontSize || 44}
+        text={obj.text || "⭐"}
         width={obj.width || 90}
+        fontSize={obj.fontSize || 44}
         listening={false}
       />
     );
@@ -376,11 +487,133 @@ export function ShapeNode({ obj }) {
         obj.size || 3,
         penType
       )}
-      fill={obj.color}
-      opacity={obj.opacity ?? getPenOpacity(penType)}
+      fill={obj.color || "#1e293b"}
+      opacity={
+        obj.opacity ?? getPenOpacity(penType)
+      }
       listening={false}
       perfectDrawEnabled={false}
     />
+  );
+}
+
+function EditableShape({
+  object,
+  selected,
+  enabled,
+  onSelect,
+  onChange,
+}) {
+  const groupRef = useRef(null);
+  const transformerRef = useRef(null);
+
+  const [cx, cy] = getShapeCenter(object);
+  const transform = getTransform(object);
+
+  useEffect(() => {
+    const tr = transformerRef.current;
+
+    if (!tr) return;
+
+    tr.nodes(
+      selected && enabled && groupRef.current
+        ? [groupRef.current]
+        : []
+    );
+
+    tr.getLayer()?.batchDraw();
+  }, [selected, enabled, object]);
+
+  function saveTransform(node) {
+    onChange({
+      ...object,
+      transform: {
+        dx: node.x() - cx,
+        dy: node.y() - cy,
+        scaleX: node.scaleX(),
+        scaleY: node.scaleY(),
+        rotation: node.rotation(),
+      },
+    });
+  }
+
+  return (
+    <>
+      <Group
+        ref={groupRef}
+        x={cx + transform.dx}
+        y={cy + transform.dy}
+        offsetX={cx}
+        offsetY={cy}
+        scaleX={transform.scaleX}
+        scaleY={transform.scaleY}
+        rotation={transform.rotation}
+        draggable={enabled}
+        listening={enabled}
+        onPointerDown={event => {
+          if (!enabled) return;
+          event.cancelBubble = true;
+          onSelect(object.id);
+        }}
+        onClick={event => {
+          if (!enabled) return;
+          event.cancelBubble = true;
+          onSelect(object.id);
+        }}
+        onTap={event => {
+          if (!enabled) return;
+          event.cancelBubble = true;
+          onSelect(object.id);
+        }}
+        onDragEnd={event => {
+          saveTransform(event.target);
+        }}
+        onTransformEnd={() => {
+          saveTransform(groupRef.current);
+        }}
+      >
+        <ShapeNode obj={object} interactive={enabled}/>
+      </Group>
+
+      {selected && enabled && (
+        <Transformer
+          ref={transformerRef}
+          rotateEnabled
+          resizeEnabled
+          flipEnabled={false}
+          keepRatio={false}
+          rotateAnchorOffset={28}
+          rotationSnaps={[0, 45, 90, 135, 180, 270]}
+          rotationSnapTolerance={5}
+          borderStroke="#6366f1"
+          borderStrokeWidth={1.5}
+          anchorSize={10}
+          anchorCornerRadius={2}
+          anchorStroke="#6366f1"
+          anchorFill="#ffffff"
+          enabledAnchors={[
+            "top-left",
+            "top-center",
+            "top-right",
+            "middle-left",
+            "middle-right",
+            "bottom-left",
+            "bottom-center",
+            "bottom-right",
+          ]}
+          boundBoxFunc={(oldBox, newBox) => {
+            if (
+              Math.abs(newBox.width) < 15 ||
+              Math.abs(newBox.height) < 15
+            ) {
+              return oldBox;
+            }
+
+            return newBox;
+          }}
+        />
+      )}
+    </>
   );
 }
 
@@ -389,31 +622,43 @@ export default function DrawingCanvas({
   exportRef,
 }) {
   const editor = useEditor();
-  const latest = useRef(editor);
-  latest.current = editor;
+  const latestRef = useRef(editor);
+  latestRef.current = editor;
 
-  const wrapper = useRef(null);
+  const wrapperRef = useRef(null);
   const stageRef = useRef(null);
   const sessionRef = useRef(null);
   const previewRef = useRef(null);
-  const rafRef = useRef(null);
-  const inputRef = useRef(null);
+  const frameRef = useRef(null);
+  const textareaRef = useRef(null);
   const editingRef = useRef(null);
   const textValueRef = useRef("");
 
-  const [width, setWidth] = useState(W);
+  const [availableWidth, setAvailableWidth] =
+    useState(W);
+
   const [draft, setDraft] = useState(null);
   const [preview, setPreview] = useState(null);
-  const [selectedTextId, setSelectedTextId] = useState(null);
-  const [textSession, setTextSession] = useState(null);
+
+  const [selectedShapeId, setSelectedShapeId] =
+    useState(null);
+
+  const [selectedTextId, setSelectedTextId] =
+    useState(null);
+
+  const [textSession, setTextSession] =
+    useState(null);
+
   const [textValue, setTextValue] = useState("");
 
   useEffect(() => {
-    const element = wrapper.current;
+    const element = wrapperRef.current;
     if (!element) return;
 
     const observer = new ResizeObserver(entries => {
-      setWidth(Math.max(1, entries[0].contentRect.width));
+      setAvailableWidth(
+        Math.max(1, entries[0].contentRect.width)
+      );
     });
 
     observer.observe(element);
@@ -423,23 +668,44 @@ export default function DrawingCanvas({
 
   useEffect(() => {
     if (!textSession) return;
-    const frame = requestAnimationFrame(() => inputRef.current?.focus());
+
+    const frame = requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+    });
+
     return () => cancelAnimationFrame(frame);
   }, [textSession?.id]);
 
-  useEffect(() => () => {
-    if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+  useEffect(() => {
+    return () => {
+      if (frameRef.current !== null) {
+        cancelAnimationFrame(frameRef.current);
+      }
+    };
   }, []);
 
-  const scale = Math.min(1, width / W) * editor.zoom;
+  useEffect(() => {
+    if (!["shape", "move"].includes(editor.tool)) {
+      setSelectedShapeId(null);
+    }
+  }, [editor.tool]);
+
+  const scale =
+    Math.min(1, availableWidth / W) * editor.zoom;
+
+  const selectedShape = editor.objects.find(
+    obj => obj.id === selectedShapeId && isShape(obj)
+  );
 
   function getPoint(e) {
-    const p = stageRef.current?.getPointerPosition();
-    if (!p) return null;
+    const pos =
+      stageRef.current?.getPointerPosition();
+
+    if (!pos) return null;
 
     return [
-      p.x / scale,
-      p.y / scale,
+      pos.x / scale,
+      pos.y / scale,
       e.evt.pointerType === "pen"
         ? Math.max(0.01, e.evt.pressure || 0.5)
         : 0.5,
@@ -449,7 +715,8 @@ export default function DrawingCanvas({
   function openText(point, existing = null) {
     if (editingRef.current) return;
 
-    const state = latest.current;
+    const state = latestRef.current;
+
     const obj = existing
       ? { ...existing, existing: true }
       : {
@@ -470,6 +737,7 @@ export default function DrawingCanvas({
 
     editingRef.current = obj;
     textValueRef.current = obj.text || "";
+
     setTextValue(obj.text || "");
     setTextSession(obj);
     setSelectedTextId(obj.id);
@@ -483,13 +751,17 @@ export default function DrawingCanvas({
 
     if (save && textValueRef.current.trim()) {
       const { existing, ...data } = obj;
+
       const updated = {
         ...data,
         text: textValueRef.current.trimEnd(),
       };
 
-      if (existing) latest.current.updateObject(updated);
-      else latest.current.add(updated);
+      if (existing) {
+        latestRef.current.updateObject(updated);
+      } else {
+        latestRef.current.add(updated);
+      }
     }
 
     setTextSession(null);
@@ -497,63 +769,86 @@ export default function DrawingCanvas({
     textValueRef.current = "";
   }
 
-  function queueDraft(s) {
-    if (rafRef.current !== null) return;
+  function queueDraft(session) {
+    if (frameRef.current !== null) return;
 
-    rafRef.current = requestAnimationFrame(() => {
-      rafRef.current = null;
-      if (sessionRef.current !== s) return;
+    frameRef.current = requestAnimationFrame(() => {
+      frameRef.current = null;
 
-      const type = s.mode === "shape" ? s.shapeType : s.mode;
-      const a = s.points[0];
-      const b = s.points.at(-1);
+      if (sessionRef.current !== session) return;
+
+      const type = session.mode === "shape"
+        ? session.shapeType
+        : session.mode;
+
+      const a = session.points[0];
+      const b = session.points.at(-1);
 
       setDraft({
         id: "draft",
         type,
-        points: [...s.points],
-        color: s.color,
-        size: s.size,
-        fill: s.fill,
-        penType: s.penType,
+        points: [...session.points],
+        color: session.color,
+        size: session.size,
+        fill: session.fill,
+        penType: session.penType,
+
         ...(type === "circle" ? {
           x: (a[0] + b[0]) / 2,
           y: (a[1] + b[1]) / 2,
-          radius: Math.hypot(b[0] - a[0], b[1] - a[1]) / 2,
+          radius: Math.hypot(
+            b[0] - a[0],
+            b[1] - a[1]
+          ) / 2,
         } : {}),
+
         ...(type === "ruler" ? {
-          x1: a[0], y1: a[1],
-          x2: b[0], y2: b[1],
+          x1: a[0],
+          y1: a[1],
+          x2: b[0],
+          y2: b[1],
         } : {}),
       });
     });
   }
 
-  function down(e) {
-    if (sessionRef.current || editingRef.current) return;
+  function handleDown(e) {
+    if (sessionRef.current || editingRef.current) {
+      return;
+    }
 
-    const state = latest.current;
+    const state = latestRef.current;
     const mode = state.tool;
 
-    if (e.evt.button !== undefined && e.evt.button !== 0) return;
+    if (
+      e.evt.button !== undefined &&
+      e.evt.button !== 0
+    ) return;
 
     if (mode === "image") {
-      if (e.target.getClassName() === "Stage") {
+      if (
+        e.target === e.target.getStage() ||
+        e.target.getClassName() === "Rect"
+      ) {
         state.setSelectedImageId(null);
       }
       return;
     }
 
-    const p = getPoint(e);
+    const point = getPoint(e);
+    if (!point) return;
 
-    if (!p || p[0] < 0 || p[0] > W || p[1] < 0 || p[1] > H) {
-      return;
+    if (
+      point[0] < 0 || point[0] > W ||
+      point[1] < 0 || point[1] > H
+    ) return;
+
+    if (mode === "shape" || mode === "move") {
+      setSelectedShapeId(null);
     }
 
     if (mode === "text") {
-      if (e.target.getClassName() === "Text") return;
-      setSelectedTextId(null);
-      openText(p);
+      openText(point);
       return;
     }
 
@@ -561,7 +856,8 @@ export default function DrawingCanvas({
       state.add({
         id: uid(),
         type: "sticker",
-        x: p[0], y: p[1],
+        x: point[0],
+        y: point[1],
         width: 90,
         fontSize: 44,
         text: state.sticker,
@@ -569,158 +865,238 @@ export default function DrawingCanvas({
       return;
     }
 
-    if (mode === "move" && !state.selectedIds.length) return;
+    if (
+      mode === "move" &&
+      !state.selectedIds.length
+    ) return;
 
     if (![
-      ...DRAW_TOOLS, "eraser", "move"
+      ...DRAW_TOOLS,
+      "eraser",
+      "move",
     ].includes(mode)) return;
 
-    const s = {
+    const session = {
       pointerId: e.evt.pointerId,
       mode,
-      points: [p],
-      start: p,
+      points: [point],
+      start: point,
       original: state.objects,
       selectedIds: [...state.selectedIds],
       color: state.color,
       size: state.size,
-      penType: mode === "highlighter" ? "highlighter" : state.penType,
+      penType: mode === "highlighter"
+        ? "highlighter"
+        : state.penType,
       shapeType: state.shapeType,
-      fill: state.shapeFill ? state.fillColor : undefined,
+      fill: state.shapeFill
+        ? state.fillColor
+        : undefined,
     };
 
-    sessionRef.current = s;
+    sessionRef.current = session;
+
+    try {
+      e.evt.target?.setPointerCapture?.(
+        e.evt.pointerId
+      );
+    } catch {
+      // Pointer capture support differs by browser.
+    }
 
     if (mode === "eraser") {
-      const next = erase(state.objects, p, 12 / scale);
-      previewRef.current = next;
-      setPreview(next);
+      const result = eraseAt(
+        state.objects,
+        point,
+        12 / scale
+      );
+
+      previewRef.current = result;
+      setPreview(result);
     } else if (DRAW_TOOLS.includes(mode)) {
-      queueDraft(s);
+      queueDraft(session);
     }
   }
 
-  function move(e) {
-    const s = sessionRef.current;
-    if (!s || s.pointerId !== e.evt.pointerId) return;
+  function handleMove(e) {
+    const session = sessionRef.current;
 
-    const p = getPoint(e);
-    if (!p) return;
+    if (
+      !session ||
+      session.pointerId !== e.evt.pointerId
+    ) return;
 
-    if (DRAW_TOOLS.includes(s.mode)) {
-      if (["shape", "ruler"].includes(s.mode)) {
-        s.points = [s.start, p];
+    const point = getPoint(e);
+    if (!point) return;
+
+    if (DRAW_TOOLS.includes(session.mode)) {
+      if (
+        session.mode === "shape" ||
+        session.mode === "ruler"
+      ) {
+        session.points = [session.start, point];
       } else {
-        s.points.push(p);
+        session.points.push(point);
       }
-      queueDraft(s);
+
+      queueDraft(session);
       return;
     }
 
-    if (s.mode === "eraser") {
-      const next = erase(previewRef.current || s.original, p, 12 / scale);
-      previewRef.current = next;
-      setPreview(next);
+    if (session.mode === "eraser") {
+      const result = eraseAt(
+        previewRef.current || session.original,
+        point,
+        12 / scale
+      );
+
+      previewRef.current = result;
+      setPreview(result);
     }
 
-    if (s.mode === "move") {
-      const dx = p[0] - s.start[0];
-      const dy = p[1] - s.start[1];
-      const ids = new Set(s.selectedIds);
+    if (session.mode === "move") {
+      const dx = point[0] - session.start[0];
+      const dy = point[1] - session.start[1];
 
-      const next = s.original.map(obj =>
+      const ids = new Set(session.selectedIds);
+
+      const result = session.original.map(obj =>
         ids.has(obj.id) && !obj.locked
-          ? translate(obj, dx, dy)
+          ? translateObject(obj, dx, dy)
           : obj
       );
 
-      previewRef.current = next;
-      setPreview(next);
+      previewRef.current = result;
+      setPreview(result);
     }
   }
 
-  function finish(e, cancelled = false) {
-    const s = sessionRef.current;
-    if (!s || s.pointerId !== e.evt.pointerId) return;
+  function handleFinish(e, cancelled = false) {
+    const session = sessionRef.current;
 
-    const state = latest.current;
-    const p = getPoint(e);
+    if (
+      !session ||
+      session.pointerId !== e.evt.pointerId
+    ) return;
+
+    const state = latestRef.current;
+    const point = getPoint(e);
 
     if (!cancelled) {
-      if (p && DRAW_TOOLS.includes(s.mode)) {
-        if (["shape", "ruler"].includes(s.mode)) {
-          s.points = [s.start, p];
-        } else s.points.push(p);
+      if (point && DRAW_TOOLS.includes(session.mode)) {
+        if (
+          session.mode === "shape" ||
+          session.mode === "ruler"
+        ) {
+          session.points = [session.start, point];
+        } else {
+          session.points.push(point);
+        }
       }
 
-      if (["pen", "highlighter"].includes(s.mode)) {
-        const recognized = s.mode === "pen" && state.autoShape
-          ? recognizeShape(s.points)
-          : null;
+      if (
+        session.mode === "pen" ||
+        session.mode === "highlighter"
+      ) {
+        const recognized =
+          session.mode === "pen" &&
+          state.autoShape
+            ? recognizeShape(session.points)
+            : null;
 
         state.add({
           id: uid(),
           ...(recognized || {
-            type: s.mode,
-            points: [...s.points],
+            type: session.mode,
+            points: [...session.points],
           }),
-          color: s.color,
-          size: s.size,
-          penType: s.penType,
-          opacity: getPenOpacity(s.penType),
+          color: session.color,
+          size: session.size,
+          penType: session.penType,
+          opacity: getPenOpacity(session.penType),
         });
       }
 
-      if (s.mode === "shape") {
-        const a = s.points[0];
-        const b = s.points.at(-1);
-        const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (session.mode === "shape") {
+        const a = session.points[0];
+        const b = session.points.at(-1);
 
-        if (length >= 5) {
-          state.add({
+        const distance = Math.hypot(
+          b[0] - a[0],
+          b[1] - a[1]
+        );
+
+        if (distance >= 5) {
+          const obj = {
             id: uid(),
-            type: s.shapeType,
-            points: [...s.points],
-            ...(s.shapeType === "circle" ? {
-              x: (a[0] + b[0]) / 2,
-              y: (a[1] + b[1]) / 2,
-              radius: length / 2,
-            } : {}),
-            color: s.color,
-            size: s.size,
-            fill: s.fill,
-          });
+            type: session.shapeType,
+            points: [...session.points],
+            color: session.color,
+            size: session.size,
+            fill: session.fill,
+          };
+
+          if (session.shapeType === "circle") {
+            obj.x = (a[0] + b[0]) / 2;
+            obj.y = (a[1] + b[1]) / 2;
+            obj.radius = distance / 2;
+          }
+
+          state.add(obj);
+          setSelectedShapeId(obj.id);
         }
       }
 
-      if (s.mode === "ruler") {
-        const a = s.points[0];
-        const b = s.points.at(-1);
+      if (session.mode === "ruler") {
+        const a = session.points[0];
+        const b = session.points.at(-1);
 
-        if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 8) {
+        if (
+          Math.hypot(
+            b[0] - a[0],
+            b[1] - a[1]
+          ) > 8
+        ) {
           state.add({
             id: uid(),
             type: "ruler",
-            x1: a[0], y1: a[1],
-            x2: b[0], y2: b[1],
+            x1: a[0],
+            y1: a[1],
+            x2: b[0],
+            y2: b[1],
+            color: session.color,
             size: 2,
-            color: s.color,
           });
         }
       }
 
-      if (s.mode === "lasso" && s.points.length >= 3) {
+      if (
+        session.mode === "lasso" &&
+        session.points.length >= 3
+      ) {
         const ids = state.objects
-          .filter(obj => !obj.locked && inside(center(obj), s.points))
+          .filter(obj =>
+            !obj.locked &&
+            pointInside(
+              objectCenter(obj),
+              session.points
+            )
+          )
           .map(obj => obj.id);
 
         state.setSelectedIds(ids);
-        if (ids.length) state.setTool("move");
+
+        if (ids.length) {
+          state.setTool("move");
+        }
       }
 
-      if (["eraser", "move"].includes(s.mode) &&
-          previewRef.current &&
-          JSON.stringify(previewRef.current) !== JSON.stringify(s.original)) {
+      if (
+        ["eraser", "move"].includes(session.mode) &&
+        previewRef.current &&
+        JSON.stringify(previewRef.current) !==
+          JSON.stringify(session.original)
+      ) {
         state.replace(previewRef.current);
       }
     }
@@ -728,19 +1104,20 @@ export default function DrawingCanvas({
     sessionRef.current = null;
     previewRef.current = null;
 
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
+    if (frameRef.current !== null) {
+      cancelAnimationFrame(frameRef.current);
+      frameRef.current = null;
     }
 
     setDraft(null);
     setPreview(null);
   }
 
-  const items = preview || editor.objects;
+  const displayedObjects =
+    preview || editor.objects;
 
   return (
-    <div ref={wrapper} className="w-full">
+    <div ref={wrapperRef} className="w-full">
       <div
         className="relative mx-auto bg-white shadow-xl"
         style={{
@@ -751,32 +1128,42 @@ export default function DrawingCanvas({
         <Stage
           ref={node => {
             stageRef.current = node;
-            if (exportRef) exportRef.current = node;
+
+            if (exportRef) {
+              exportRef.current = node;
+            }
           }}
           width={W * scale}
           height={H * scale}
           scaleX={scale}
           scaleY={scale}
-          onPointerDown={down}
-          onPointerMove={move}
-          onPointerUp={finish}
-          onPointerCancel={e => finish(e, true)}
+          onPointerDown={handleDown}
+          onPointerMove={handleMove}
+          onPointerUp={handleFinish}
+          onPointerCancel={e =>
+            handleFinish(e, true)
+          }
           style={{ touchAction: "none" }}
         >
           <Layer>
-            <PaperBackground template={template} />
+            <PaperBackground template={template}/>
 
-            {items.map(obj => {
+            {displayedObjects.map(obj => {
               if (obj.type === "image") {
                 return (
                   <EditableImage
                     key={obj.id}
                     object={obj}
-                    selected={editor.tool === "image" &&
-                      editor.selectedImageId === obj.id}
+                    selected={
+                      editor.tool === "image" &&
+                      editor.selectedImageId === obj.id
+                    }
                     onSelect={editor.setSelectedImageId}
                     onChange={editor.updateObject}
-                    readOnly={editor.tool !== "image" || obj.locked}
+                    readOnly={
+                      editor.tool !== "image" ||
+                      obj.locked
+                    }
                   />
                 );
               }
@@ -786,32 +1173,129 @@ export default function DrawingCanvas({
                   <EditableTextBox
                     key={obj.id}
                     object={obj}
-                    selected={selectedTextId === obj.id && !textSession}
-                    editable={!textSession &&
-                      ["text", "move"].includes(editor.tool)}
+                    selected={
+                      selectedTextId === obj.id &&
+                      !textSession
+                    }
+                    editable={
+                      !textSession &&
+                      ["text", "move"].includes(
+                        editor.tool
+                      )
+                    }
                     onSelect={setSelectedTextId}
-                    onEdit={obj => openText(null, obj)}
+                    onEdit={existing =>
+                      openText(null, existing)
+                    }
                     onChange={editor.updateObject}
                   />
                 );
               }
 
-              return <ShapeNode key={obj.id} obj={obj} />;
+              if (isShape(obj)) {
+                return (
+                  <EditableShape
+                    key={obj.id}
+                    object={obj}
+                    selected={
+                      selectedShapeId === obj.id
+                    }
+                    enabled={
+                      editor.tool === "shape" ||
+                      editor.tool === "move"
+                    }
+                    onSelect={setSelectedShapeId}
+                    onChange={editor.updateObject}
+                  />
+                );
+              }
+
+              return (
+                <ShapeNode
+                  key={obj.id}
+                  obj={obj}
+                />
+              );
             })}
 
             {draft?.type === "lasso" ? (
               <Line
-                points={draft.points.flatMap(p => p.slice(0, 2))}
+                points={draft.points.flatMap(
+                  p => p.slice(0, 2)
+                )}
                 stroke="#6366f1"
                 strokeWidth={2}
                 dash={[7, 5]}
                 closed
                 listening={false}
               />
-            ) : draft && <ShapeNode obj={draft} />}
+            ) : draft ? (
+              <ShapeNode obj={draft}/>
+            ) : null}
           </Layer>
         </Stage>
 
+        {/* Shape quick actions */}
+        {selectedShape && !textSession && (
+          <div
+            className="absolute z-40 flex flex-wrap items-center gap-2 rounded-xl border border-indigo-200 bg-white p-2 shadow-lg"
+            style={{
+              left: 8,
+              top: 8,
+            }}
+          >
+            <span className="px-2 text-xs font-medium capitalize">
+              {selectedShape.type.replaceAll("-", " ")}
+            </span>
+
+            <button
+              type="button"
+              onClick={() => {
+                const original = selectedShape;
+                const copy = structuredClone(original);
+
+                copy.id = uid();
+
+                const t = getTransform(copy);
+
+                copy.transform = {
+                  ...t,
+                  dx: t.dx + 25,
+                  dy: t.dy + 25,
+                };
+
+                editor.add(copy);
+                setSelectedShapeId(copy.id);
+              }}
+              className="rounded-lg bg-indigo-50 px-3 py-1.5 text-xs text-indigo-700"
+            >
+              Duplicate
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                editor.deleteObject(selectedShape.id);
+                setSelectedShapeId(null);
+              }}
+              className="rounded-lg bg-red-50 px-3 py-1.5 text-xs text-red-600"
+            >
+              Delete
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                setSelectedShapeId(null)
+              }
+              className="rounded-lg px-2 py-1.5 text-xs"
+            >
+              Done
+            </button>
+          </div>
+        )}
+
+        {/* Text editor stays on the notebook page */}
         {textSession && (
           <div
             className="absolute z-50"
@@ -820,13 +1304,18 @@ export default function DrawingCanvas({
               top: textSession.y * scale,
               width: Math.max(
                 80,
-                Math.min(textSession.width, W - textSession.x) * scale
+                Math.min(
+                  textSession.width,
+                  W - textSession.x
+                ) * scale
               ),
             }}
-            onPointerDown={e => e.stopPropagation()}
+            onPointerDown={e =>
+              e.stopPropagation()
+            }
           >
             <textarea
-              ref={inputRef}
+              ref={textareaRef}
               value={textValue}
               rows={4}
               onChange={e => {
@@ -834,10 +1323,14 @@ export default function DrawingCanvas({
                 setTextValue(e.target.value);
               }}
               onKeyDown={e => {
-                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                if (
+                  (e.metaKey || e.ctrlKey) &&
+                  e.key === "Enter"
+                ) {
                   e.preventDefault();
                   finishText(true);
                 }
+
                 if (e.key === "Escape") {
                   e.preventDefault();
                   finishText(false);
@@ -848,18 +1341,23 @@ export default function DrawingCanvas({
               style={{
                 fontSize: textSession.fontSize * scale,
                 fontFamily: textSession.fontFamily,
+                fontWeight: textSession.bold ? 700 : 400,
                 color: textSession.color,
                 lineHeight: 1.3,
               }}
             />
+
             <div className="flex gap-2 rounded-b-md bg-white p-2 shadow">
               <button
+                type="button"
                 onClick={() => finishText(true)}
                 className="rounded bg-indigo-600 px-3 py-1.5 text-xs text-white"
               >
                 Save
               </button>
+
               <button
+                type="button"
                 onClick={() => finishText(false)}
                 className="rounded bg-slate-100 px-3 py-1.5 text-xs"
               >

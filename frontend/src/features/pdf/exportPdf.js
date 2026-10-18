@@ -18,9 +18,11 @@ import {
 function loadImage(src) {
   return new Promise((resolve, reject) => {
     const image = new Image();
+
     image.onload = () => resolve(image);
     image.onerror = () =>
       reject(new Error("Failed to load notebook image"));
+
     image.src = src;
   });
 }
@@ -59,7 +61,8 @@ function drawPaper(layer, template = "blank") {
     for (let y = spacing; y < H; y += spacing) {
       for (let x = spacing; x < W; x += spacing) {
         layer.add(new Konva.Circle({
-          x, y, radius: 1.2,
+          x, y,
+          radius: 1.2,
           fill: "#b9c7d8",
         }));
       }
@@ -67,78 +70,123 @@ function drawPaper(layer, template = "blank") {
   }
 }
 
-function addShape(layer, obj) {
+function getShapeCenter(obj) {
+  if (obj.type === "circle") {
+    return [obj.x, obj.y];
+  }
+
+  const points = obj.points || [];
+
+  if (!points.length) return [0, 0];
+
+  const a = points[0];
+  const b = points.at(-1);
+
+  return [
+    (a[0] + b[0]) / 2,
+    (a[1] + b[1]) / 2,
+  ];
+}
+
+function drawShape(layer, obj) {
+  const [cx, cy] = getShapeCenter(obj);
+
+  const t = {
+    dx: obj.transform?.dx || 0,
+    dy: obj.transform?.dy || 0,
+    scaleX: obj.transform?.scaleX ?? 1,
+    scaleY: obj.transform?.scaleY ?? 1,
+    rotation: obj.transform?.rotation || 0,
+  };
+
+  const group = new Konva.Group({
+    x: cx + t.dx,
+    y: cy + t.dy,
+    offsetX: cx,
+    offsetY: cy,
+    scaleX: t.scaleX,
+    scaleY: t.scaleY,
+    rotation: t.rotation,
+  });
+
   const style = {
     stroke: obj.color || "#1e293b",
     strokeWidth: obj.size || 3,
     fill: obj.fill || undefined,
-    listening: false,
     lineCap: "round",
     lineJoin: "round",
   };
 
   if (obj.type === "circle") {
-    layer.add(new Konva.Circle({
+    group.add(new Konva.Circle({
       x: obj.x,
       y: obj.y,
       radius: obj.radius,
       ...style,
     }));
+
+    layer.add(group);
     return;
   }
 
   const g = getShapeGeometry(obj);
 
-  if (["rectangle", "rounded-rectangle"].includes(obj.type)) {
-    layer.add(new Konva.Rect({
+  if (
+    obj.type === "rectangle" ||
+    obj.type === "rounded-rectangle"
+  ) {
+    group.add(new Konva.Rect({
       x: g.x,
       y: g.y,
       width: g.width,
       height: g.height,
-      cornerRadius: obj.type === "rounded-rectangle" ? 18 : 0,
+      cornerRadius:
+        obj.type === "rounded-rectangle" ? 18 : 0,
       ...style,
     }));
-    return;
-  }
-
-  if (obj.type === "ellipse") {
-    layer.add(new Konva.Ellipse({
+  } else if (obj.type === "ellipse") {
+    group.add(new Konva.Ellipse({
       x: g.cx,
       y: g.cy,
       radiusX: g.rx,
       radiusY: g.ry,
       ...style,
     }));
-    return;
-  }
-
-  if (["arrow", "double-arrow"].includes(obj.type)) {
-    layer.add(new Konva.Arrow({
+  } else if (
+    obj.type === "arrow" ||
+    obj.type === "double-arrow"
+  ) {
+    group.add(new Konva.Arrow({
       points: flatShapePoints(g),
       pointerLength: 14,
       pointerWidth: 12,
-      pointerAtBeginning: obj.type === "double-arrow",
+      pointerAtBeginning:
+        obj.type === "double-arrow",
       pointerAtEnding: true,
       ...style,
       fill: obj.color || "#1e293b",
     }));
-    return;
-  }
-
-  if (obj.type === "cross") {
-    layer.add(new Konva.Line({
-      points: [g.x, g.y, g.x + g.width, g.y + g.height],
+  } else if (obj.type === "cross") {
+    group.add(new Konva.Line({
+      points: [
+        g.x, g.y,
+        g.x + g.width, g.y + g.height,
+      ],
       ...style,
     }));
-    layer.add(new Konva.Line({
-      points: [g.x + g.width, g.y, g.x, g.y + g.height],
+
+    group.add(new Konva.Line({
+      points: [
+        g.x + g.width, g.y,
+        g.x, g.y + g.height,
+      ],
       ...style,
     }));
-    return;
-  }
-
-  if (["database", "cylinder"].includes(obj.type)) {
-    layer.add(new Konva.Rect({
+  } else if (
+    obj.type === "database" ||
+    obj.type === "cylinder"
+  ) {
+    group.add(new Konva.Rect({
       x: g.x,
       y: g.y + g.height * 0.13,
       width: g.width,
@@ -146,18 +194,18 @@ function addShape(layer, obj) {
       ...style,
     }));
 
-    for (const y of [0.13, 0.87]) {
-      layer.add(new Konva.Ellipse({
+    [0.13, 0.87].forEach(value => {
+      group.add(new Konva.Ellipse({
         x: g.cx,
-        y: g.y + g.height * y,
+        y: g.y + g.height * value,
         radiusX: g.rx,
         radiusY: g.height * 0.13,
         ...style,
       }));
-    }
+    });
 
     if (obj.type === "database") {
-      layer.add(new Konva.Ellipse({
+      group.add(new Konva.Ellipse({
         x: g.cx,
         y: g.cy,
         radiusX: g.rx,
@@ -166,15 +214,16 @@ function addShape(layer, obj) {
         strokeWidth: style.strokeWidth,
       }));
     }
-    return;
+  } else {
+    group.add(new Konva.Line({
+      points: flatShapePoints(g),
+      closed: g.closed,
+      ...style,
+      fill: g.closed ? obj.fill : undefined,
+    }));
   }
 
-  layer.add(new Konva.Line({
-    points: flatShapePoints(g),
-    closed: g.closed,
-    ...style,
-    fill: g.closed ? obj.fill : undefined,
-  }));
+  layer.add(group);
 }
 
 async function drawObject(layer, obj) {
@@ -194,31 +243,30 @@ async function drawObject(layer, obj) {
       scaleY: obj.flipY ? -1 : 1,
       opacity: obj.opacity ?? 1,
     }));
+
     return;
   }
 
   if (SHAPE_TYPES.has(obj.type)) {
-    addShape(layer, obj);
+    drawShape(layer, obj);
     return;
   }
 
   if (obj.type === "text") {
     const width = obj.width || 350;
     const padding = obj.padding ?? 12;
-    const fontSize = obj.fontSize || 26;
 
     const text = new Konva.Text({
       x: obj.x + padding,
       y: obj.y + padding,
-      width: Math.max(20, width - padding * 2),
       text: obj.text || "",
-      fontSize,
+      width: Math.max(20, width - padding * 2),
+      fontSize: obj.fontSize || 26,
       fontFamily: obj.fontFamily || "Arial",
       fontStyle: obj.bold ? "bold" : "normal",
-      fill: obj.color || "#1e293b",
       align: obj.align || "left",
       lineHeight: 1.3,
-      wrap: "word",
+      fill: obj.color || "#1e293b",
     });
 
     if (obj.backgroundColor || obj.borderColor) {
@@ -246,6 +294,7 @@ async function drawObject(layer, obj) {
       width: obj.width || 90,
       fontSize: obj.fontSize || 44,
     }));
+
     return;
   }
 
@@ -256,7 +305,10 @@ async function drawObject(layer, obj) {
     );
 
     layer.add(new Konva.Line({
-      points: [obj.x1, obj.y1, obj.x2, obj.y2],
+      points: [
+        obj.x1, obj.y1,
+        obj.x2, obj.y2,
+      ],
       stroke: obj.color || "#1e293b",
       strokeWidth: obj.size || 2,
     }));
@@ -268,21 +320,26 @@ async function drawObject(layer, obj) {
       fontSize: 15,
       fill: obj.color || "#1e293b",
     }));
+
     return;
   }
 
-  const penType = obj.penType ||
-    (obj.type === "highlighter" ? "highlighter" : "ballpoint");
+  if (!obj.points?.length) return;
 
-  if (obj.points?.length) {
-    layer.add(new Konva.Path({
-      data: getStrokePath(
-        obj.points, obj.size || 3, penType
-      ),
-      fill: obj.color || "#1e293b",
-      opacity: obj.opacity ?? getPenOpacity(penType),
-    }));
-  }
+  const penType = obj.penType ||
+    (obj.type === "highlighter"
+      ? "highlighter"
+      : "ballpoint");
+
+  layer.add(new Konva.Path({
+    data: getStrokePath(
+      obj.points,
+      obj.size || 3,
+      penType
+    ),
+    fill: obj.color || "#1e293b",
+    opacity: obj.opacity ?? getPenOpacity(penType),
+  }));
 }
 
 async function renderPage(page) {
@@ -349,19 +406,34 @@ export async function exportNotebookPdf(
 
   const total = notebook.pages.length;
 
-  for (let i = 0; i < total; i++) {
-    onProgress({ current: i + 1, total });
+  for (let index = 0; index < total; index++) {
+    onProgress({
+      current: index + 1,
+      total,
+    });
 
-    const image = await renderPage(notebook.pages[i]);
+    const image = await renderPage(
+      notebook.pages[index]
+    );
 
-    if (i > 0) {
+    if (index > 0) {
       pdf.addPage("a4", "portrait");
     }
 
-    pdf.addImage(image, "PNG", 0, 0, 210, 297);
+    pdf.addImage(
+      image,
+      "PNG",
+      0,
+      0,
+      210,
+      297
+    );
   }
 
-  pdf.save(`${safeName(notebook.title)}.pdf`);
+  pdf.save(
+    `${safeName(notebook.title)}.pdf`
+  );
+
   return total;
 }
 
