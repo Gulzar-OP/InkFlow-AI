@@ -1,156 +1,134 @@
 
 import {
-  createContext,
-  useContext,
-  useEffect,
-  useReducer,
-  useState,
+  createContext, useContext, useEffect,
+  useReducer, useState
 } from "react";
 
-const EditorContext = createContext(null);
+const Context = createContext(null);
+const KEY = "inkflow-drawing-v2";
 
-const STORAGE_KEY = "inkflow-drawing-v1";
-
-function loadInitialState() {
-  let strokes = [];
-
+function load() {
   try {
-    const saved = JSON.parse(
-      localStorage.getItem(STORAGE_KEY) || "[]"
-    );
-
-    if (Array.isArray(saved)) {
-      strokes = saved;
+    const data = JSON.parse(localStorage.getItem(KEY));
+    if (Array.isArray(data)) {
+      return { objects: data, past: [], future: [] };
     }
-  } catch (error) {
-    console.warn("Could not restore notes", error);
+  } catch (err) {
+    console.warn("Restore failed", err);
   }
-
-  return {
-    strokes,
-    past: [],
-    future: [],
-  };
+  return { objects: [], past: [], future: [] };
 }
 
-function editorReducer(state, action) {
+function reducer(state, action) {
+  if (action.type === "UNDO") {
+    if (!state.past.length) return state;
+    return {
+      objects: state.past.at(-1),
+      past: state.past.slice(0, -1),
+      future: [state.objects, ...state.future]
+    };
+  }
+
+  if (action.type === "REDO") {
+    if (!state.future.length) return state;
+    return {
+      objects: state.future[0],
+      past: [...state.past, state.objects],
+      future: state.future.slice(1)
+    };
+  }
+
+  let objects = state.objects;
+
   switch (action.type) {
-    case "ADD_STROKE":
-      return {
-        strokes: [...state.strokes, action.payload],
-        past: [...state.past, state.strokes],
-        future: [],
-      };
+    case "ADD":
+      objects = [...objects, action.payload];
+      break;
 
-    case "REMOVE_STROKE":
-      if (!state.strokes.some(
-        stroke => stroke.id === action.payload
-      )) {
-        return state;
-      }
+    case "REMOVE":
+      objects = objects.filter(
+        item => item.id !== action.payload
+      );
+      break;
 
-      return {
-        strokes: state.strokes.filter(
-          stroke => stroke.id !== action.payload
-        ),
-        past: [...state.past, state.strokes],
-        future: [],
-      };
+    case "REPLACE":
+        if (
+            JSON.stringify(action.payload) ===
+            JSON.stringify(state.objects)
+        ) {
+            return state;
+        }
 
-    case "UNDO":
-      if (!state.past.length) return state;
-
-      return {
-        strokes: state.past.at(-1),
-        past: state.past.slice(0, -1),
-        future: [state.strokes, ...state.future],
-      };
-
-    case "REDO":
-      if (!state.future.length) return state;
-
-      return {
-        strokes: state.future[0],
-        past: [...state.past, state.strokes],
-        future: state.future.slice(1),
-      };
+        objects = action.payload;
+        break;
 
     case "CLEAR":
-      if (!state.strokes.length) return state;
-
-      return {
-        strokes: [],
-        past: [...state.past, state.strokes],
-        future: [],
-      };
+      objects = [];
+      break;
 
     default:
       return state;
   }
+
+  if (objects === state.objects) return state;
+
+  return {
+    objects,
+    past: [...state.past, state.objects].slice(-50),
+    future: []
+  };
 }
 
 export function EditorProvider({ children }) {
   const [state, dispatch] = useReducer(
-    editorReducer,
-    undefined,
-    loadInitialState
+    reducer, undefined, load
   );
 
-  const [activeTool, setActiveTool] = useState("pen");
+  const [tool, setTool] = useState("pen");
   const [color, setColor] = useState("#1e293b");
-  const [penSize, setPenSize] = useState(4);
+  const [size, setSize] = useState(4);
+  const [zoom, setZoom] = useState(1);
+  const [autoShape, setAutoShape] = useState(true);
 
   useEffect(() => {
     try {
       localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify(state.strokes)
+        KEY, JSON.stringify(state.objects)
       );
-    } catch (error) {
-      console.error("Auto-save failed", error);
+    } catch (err) {
+      console.error("Save failed", err);
     }
-  }, [state.strokes]);
+  }, [state.objects]);
 
-  const addStroke = stroke =>
-    dispatch({ type: "ADD_STROKE", payload: stroke });
+  const add = obj =>
+    dispatch({ type: "ADD", payload: obj });
 
-  const removeStroke = id =>
-    dispatch({ type: "REMOVE_STROKE", payload: id });
+  const remove = id =>
+    dispatch({ type: "REMOVE", payload: id });
+
+  const replace = objects =>
+    dispatch({ type: "REPLACE", payload: objects });
 
   const undo = () => dispatch({ type: "UNDO" });
   const redo = () => dispatch({ type: "REDO" });
   const clear = () => dispatch({ type: "CLEAR" });
 
   return (
-    <EditorContext.Provider
-      value={{
-        ...state,
-        activeTool,
-        setActiveTool,
-        color,
-        setColor,
-        penSize,
-        setPenSize,
-        addStroke,
-        removeStroke,
-        undo,
-        redo,
-        clear,
-      }}
-    >
+    <Context.Provider value={{
+      ...state,
+      tool, setTool, color, setColor,
+      size, setSize, zoom, setZoom,
+      autoShape, setAutoShape,
+      add, remove, replace,
+      undo, redo, clear
+    }}>
       {children}
-    </EditorContext.Provider>
+    </Context.Provider>
   );
 }
 
 export function useEditor() {
-  const context = useContext(EditorContext);
-
-  if (!context) {
-    throw new Error(
-      "useEditor requires EditorProvider"
-    );
-  }
-
-  return context;
+  const ctx = useContext(Context);
+  if (!ctx) throw new Error("EditorProvider missing");
+  return ctx;
 }
