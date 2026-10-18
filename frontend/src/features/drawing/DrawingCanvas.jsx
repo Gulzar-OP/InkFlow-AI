@@ -1,21 +1,11 @@
 
 import { useEffect, useRef, useState } from "react";
-
 import {
-  Stage,
-  Layer,
-  Path,
-  Line,
-  Circle,
-  Rect,
-  Ellipse,
-  Arrow,
-  Text,
-  Group,
+  Stage, Layer, Rect, Line, Circle, Ellipse,
+  Arrow, Path, Text, Group
 } from "react-konva";
 
 import { useEditor } from "../../context/EditorContext";
-
 import {
   PAGE_WIDTH as W,
   PAGE_HEIGHT as H,
@@ -25,76 +15,55 @@ import {
 } from "./StrokeUtils";
 
 import { recognizeShape } from "./shapeUtils";
+import { SHAPE_TYPES, getShapeGeometry, flatShapePoints } from "./shapeGeometry";
 import PaperBackground from "../../components/notebook/PaperBackground";
 import EditableImage from "../images/EditableImage";
+import EditableTextBox from "./EditableTextBox";
 
 const uid = () => crypto.randomUUID();
+const DRAW_TOOLS = ["pen", "highlighter", "shape", "lasso", "ruler"];
 
-const DRAWING_TOOLS = [
-  "pen",
-  "highlighter",
-  "shape",
-  "ruler",
-  "lasso",
-];
+function inside([x, y], polygon) {
+  let result = false;
 
-const FREEHAND = ["pen", "highlighter"];
-
-function pointInside(point, polygon) {
-  let inside = false;
-  const [x, y] = point;
-
-  for (
-    let i = 0, j = polygon.length - 1;
-    i < polygon.length;
-    j = i++
-  ) {
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
     const a = polygon[i];
     const b = polygon[j];
 
-    if (
-      (a[1] > y) !== (b[1] > y) &&
-      x < ((b[0] - a[0]) * (y - a[1])) /
-        (b[1] - a[1]) + a[0]
-    ) {
-      inside = !inside;
+    if ((a[1] > y) !== (b[1] > y) &&
+        x < (b[0] - a[0]) * (y - a[1]) /
+          (b[1] - a[1]) + a[0]) {
+      result = !result;
     }
   }
 
-  return inside;
+  return result;
 }
 
-function getObjectCenter(obj) {
-  if (
-    ["circle", "image", "text", "sticker"].includes(obj.type)
-  ) {
+function center(obj) {
+  if (["circle", "image", "text", "sticker"].includes(obj.type)) {
     return [obj.x, obj.y];
   }
 
   if (obj.type === "ruler") {
-    return [
-      (obj.x1 + obj.x2) / 2,
-      (obj.y1 + obj.y2) / 2,
-    ];
+    return [(obj.x1 + obj.x2) / 2, (obj.y1 + obj.y2) / 2];
   }
 
   const pts = obj.points || [];
   if (!pts.length) return [0, 0];
 
   return [
-    pts.reduce((s, p) => s + p[0], 0) / pts.length,
-    pts.reduce((s, p) => s + p[1], 0) / pts.length,
+    pts.reduce((n, p) => n + p[0], 0) / pts.length,
+    pts.reduce((n, p) => n + p[1], 0) / pts.length,
   ];
 }
 
-function moveObject(obj, dx, dy) {
+function translate(obj, dx, dy) {
   if (obj.type === "ruler") {
     return {
       ...obj,
-      x1: obj.x1 + dx,
-      y1: obj.y1 + dy,
-      x2: obj.x2 + dx,
-      y2: obj.y2 + dy,
+      x1: obj.x1 + dx, y1: obj.y1 + dy,
+      x2: obj.x2 + dx, y2: obj.y2 + dy,
     };
   }
 
@@ -102,104 +71,42 @@ function moveObject(obj, dx, dy) {
     return {
       ...obj,
       points: obj.points.map(p => [
-        p[0] + dx,
-        p[1] + dy,
-        p[2] ?? 0.5,
+        p[0] + dx, p[1] + dy, p[2] ?? 0.5,
       ]),
     };
   }
 
   return {
     ...obj,
-    x: (obj.x || 0) + dx,
-    y: (obj.y || 0) + dy,
+    x: obj.x + dx,
+    y: obj.y + dy,
   };
 }
 
-function splitStroke(points, location, radius) {
-  let removed = false;
-  const samples = [];
-
-  for (let i = 0; i < points.length; i++) {
-    if (i === 0) {
-      samples.push(points[i]);
-      continue;
-    }
-
-    const a = points[i - 1];
-    const b = points[i];
-
-    const d = Math.hypot(
-      b[0] - a[0],
-      b[1] - a[1]
-    );
-
-    const steps = Math.max(1, Math.ceil(d / 3));
-
-    for (let j = 1; j <= steps; j++) {
-      const t = j / steps;
-
-      samples.push([
-        a[0] + (b[0] - a[0]) * t,
-        a[1] + (b[1] - a[1]) * t,
-        (a[2] ?? 0.5) +
-          ((b[2] ?? 0.5) - (a[2] ?? 0.5)) * t,
-      ]);
-    }
-  }
-
-  const fragments = [];
-  let current = [];
-
-  for (const p of samples) {
-    const hit = Math.hypot(
-      p[0] - location[0],
-      p[1] - location[1]
-    ) <= radius;
-
-    if (hit) {
-      removed = true;
-
-      if (current.length) fragments.push(current);
-      current = [];
-    } else {
-      current.push(p);
-    }
-  }
-
-  if (current.length) fragments.push(current);
-
-  return { removed, fragments };
-}
-
-function eraseAt(objects, point, radius) {
+function erase(objects, point, radius) {
   let changed = false;
 
-  const next = objects.flatMap(obj => {
-    if (obj.locked || obj.type === "image") {
-      return [obj];
-    }
+  const result = objects.flatMap(obj => {
+    if (obj.locked || obj.type === "image") return [obj];
 
-    const r = radius + (obj.size || 3) / 2;
+    const threshold = radius + (obj.size || 3) / 2;
 
     if (obj.type === "circle") {
-      const dist = Math.hypot(
-        point[0] - obj.x,
-        point[1] - obj.y
-      );
+      const hit = Math.abs(
+        Math.hypot(point[0] - obj.x, point[1] - obj.y) -
+        obj.radius
+      ) <= threshold;
 
-      const hit = Math.abs(dist - obj.radius) < r;
       if (hit) changed = true;
-
       return hit ? [] : [obj];
     }
 
-    if (obj.type === "text" || obj.type === "sticker") {
+    if (["text", "sticker"].includes(obj.type)) {
       const hit =
-        point[0] >= obj.x - r &&
-        point[0] <= obj.x + (obj.width || 200) + r &&
-        point[1] >= obj.y - r &&
-        point[1] <= obj.y + (obj.fontSize || 28) * 3;
+        point[0] >= obj.x - threshold &&
+        point[0] <= obj.x + (obj.width || 350) + threshold &&
+        point[1] >= obj.y - threshold &&
+        point[1] <= obj.y + (obj.fontSize || 26) * 4;
 
       if (hit) changed = true;
       return hit ? [] : [obj];
@@ -210,62 +117,92 @@ function eraseAt(objects, point, radius) {
         point,
         [obj.x1, obj.y1],
         [obj.x2, obj.y2]
-      ) < r;
+      ) <= threshold;
 
       if (hit) changed = true;
       return hit ? [] : [obj];
     }
 
-    const pts = obj.points || [];
+    const points = obj.points || [];
+    if (!points.length) return [obj];
 
-    const hit = pts.some((p, i) =>
+    const hit = points.some((p, i) =>
       distanceToSegment(
-        point,
-        p,
-        pts[i + 1] || p
-      ) <= r
+        point, p, points[i + 1] || p
+      ) <= threshold
     );
 
     if (!hit) return [obj];
 
-    if (!FREEHAND.includes(obj.type)) {
+    if (!["pen", "highlighter"].includes(obj.type)) {
       changed = true;
       return [];
     }
 
-    const { removed, fragments } = splitStroke(
-      pts, point, r
-    );
+    const sampled = [points[0]];
 
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1];
+      const b = points[i];
+      const distance = Math.hypot(
+        b[0] - a[0], b[1] - a[1]
+      );
+      const steps = Math.max(1, Math.ceil(distance / 3));
+
+      for (let j = 1; j <= steps; j++) {
+        const t = j / steps;
+        sampled.push([
+          a[0] + (b[0] - a[0]) * t,
+          a[1] + (b[1] - a[1]) * t,
+          (a[2] ?? 0.5) +
+            ((b[2] ?? 0.5) - (a[2] ?? 0.5)) * t,
+        ]);
+      }
+    }
+
+    let section = [];
+    const pieces = [];
+    let removed = false;
+
+    for (const p of sampled) {
+      const near = Math.hypot(
+        p[0] - point[0],
+        p[1] - point[1]
+      ) <= threshold;
+
+      if (near) {
+        removed = true;
+        if (section.length) pieces.push(section);
+        section = [];
+      } else {
+        section.push(p);
+      }
+    }
+
+    if (section.length) pieces.push(section);
     if (!removed) return [obj];
 
     changed = true;
 
-    return fragments.map(points => ({
+    return pieces.map(part => ({
       ...obj,
       id: uid(),
-      points,
+      points: part,
     }));
   });
 
-  return changed ? next : objects;
+  return changed ? result : objects;
 }
 
-function RenderObject({
-  obj,
-  onTextSelect,
-  allowTextEdit = false,
-}) {
+export function ShapeNode({ obj }) {
   const style = {
     stroke: obj.color || "#1e293b",
     strokeWidth: obj.size || 3,
     fill: obj.fill || undefined,
     listening: false,
+    lineCap: "round",
+    lineJoin: "round",
   };
-
-  const pts = obj.points || [];
-  const a = pts[0] || [0, 0];
-  const b = pts.at(-1) || a;
 
   if (obj.type === "circle") {
     return (
@@ -278,122 +215,133 @@ function RenderObject({
     );
   }
 
-  if (obj.type === "rectangle") {
-    return (
-      <Rect
-        x={Math.min(a[0], b[0])}
-        y={Math.min(a[1], b[1])}
-        width={Math.abs(a[0] - b[0])}
-        height={Math.abs(a[1] - b[1])}
-        cornerRadius={obj.cornerRadius || 0}
-        {...style}
-      />
-    );
-  }
+  if (SHAPE_TYPES.has(obj.type)) {
+    const g = getShapeGeometry(obj);
 
-  if (obj.type === "ellipse") {
-    return (
-      <Ellipse
-        x={(a[0] + b[0]) / 2}
-        y={(a[1] + b[1]) / 2}
-        radiusX={Math.abs(b[0] - a[0]) / 2}
-        radiusY={Math.abs(b[1] - a[1]) / 2}
-        {...style}
-      />
-    );
-  }
+    if (obj.type === "rectangle" ||
+        obj.type === "rounded-rectangle") {
+      return (
+        <Rect
+          x={g.x}
+          y={g.y}
+          width={g.width}
+          height={g.height}
+          cornerRadius={
+            obj.type === "rounded-rectangle" ? 18 : 0
+          }
+          {...style}
+        />
+      );
+    }
 
-  if (obj.type === "triangle") {
-    const cx = (a[0] + b[0]) / 2;
+    if (obj.type === "ellipse") {
+      return (
+        <Ellipse
+          x={g.cx}
+          y={g.cy}
+          radiusX={g.rx}
+          radiusY={g.ry}
+          {...style}
+        />
+      );
+    }
+
+    if (["arrow", "double-arrow"].includes(obj.type)) {
+      const arrowPoints = flatShapePoints(g);
+      return (
+        <Arrow
+          points={arrowPoints}
+          pointerLength={14}
+          pointerWidth={12}
+          pointerAtBeginning={obj.type === "double-arrow"}
+          pointerAtEnding
+          {...style}
+          fill={obj.color}
+        />
+      );
+    }
+
+    if (obj.type === "cross") {
+      return (
+        <Group listening={false}>
+          <Line
+            points={[g.x, g.y, g.x + g.width, g.y + g.height]}
+            {...style}
+          />
+          <Line
+            points={[g.x + g.width, g.y, g.x, g.y + g.height]}
+            {...style}
+          />
+        </Group>
+      );
+    }
+
+    if (obj.type === "database" || obj.type === "cylinder") {
+      return (
+        <Group listening={false}>
+          <Rect
+            x={g.x}
+            y={g.y + g.height * 0.13}
+            width={g.width}
+            height={g.height * 0.74}
+            {...style}
+          />
+          <Ellipse
+            x={g.cx}
+            y={g.y + g.height * 0.13}
+            radiusX={g.rx}
+            radiusY={g.height * 0.13}
+            {...style}
+          />
+          <Ellipse
+            x={g.cx}
+            y={g.y + g.height * 0.87}
+            radiusX={g.rx}
+            radiusY={g.height * 0.13}
+            {...style}
+          />
+          {obj.type === "database" && (
+            <Ellipse
+              x={g.cx}
+              y={g.cy}
+              radiusX={g.rx}
+              radiusY={g.height * 0.13}
+              stroke={style.stroke}
+              strokeWidth={style.strokeWidth}
+              fillEnabled={false}
+            />
+          )}
+        </Group>
+      );
+    }
 
     return (
       <Line
-        points={[
-          cx, a[1],
-          b[0], b[1],
-          a[0], b[1],
-        ]}
-        closed
+        points={flatShapePoints(g)}
+        closed={g.closed}
         {...style}
-      />
-    );
-  }
-
-  if (obj.type === "arrow") {
-    return (
-      <Arrow
-        points={[
-          a[0], a[1],
-          b[0], b[1],
-        ]}
-        pointerWidth={12}
-        pointerLength={14}
-        lineCap="round"
-        {...style}
-      />
-    );
-  }
-
-  if (obj.type === "line") {
-    return (
-      <Line
-        points={[
-          a[0], a[1],
-          b[0], b[1],
-        ]}
-        lineCap="round"
-        {...style}
+        fill={g.closed ? obj.fill : undefined}
       />
     );
   }
 
   if (obj.type === "ruler") {
-    const dx = obj.x2 - obj.x1;
-    const dy = obj.y2 - obj.y1;
-
-    const length = Math.hypot(dx, dy);
-    const millimeters = length * 210 / W;
-
-    const nx = length ? -dy / length : 0;
-    const ny = length ? dx / length : 1;
-
-    const marks = [];
-
-    for (let t = 0; t <= length; t += W / 210 * 5) {
-      const x = obj.x1 + dx * (t / length);
-      const y = obj.y1 + dy * (t / length);
-      const major = Math.round(t / (W / 210 * 5)) % 2 === 0;
-
-      marks.push(
-        <Line
-          key={t}
-          points={[
-            x, y,
-            x + nx * (major ? 12 : 6),
-            y + ny * (major ? 12 : 6),
-          ]}
-          stroke={obj.color}
-          strokeWidth={1}
-          listening={false}
-        />
-      );
-    }
+    const length = Math.hypot(
+      obj.x2 - obj.x1,
+      obj.y2 - obj.y1
+    );
 
     return (
       <Group listening={false}>
         <Line
-          points={[
-            obj.x1, obj.y1,
-            obj.x2, obj.y2,
-          ]}
+          points={[obj.x1, obj.y1, obj.x2, obj.y2]}
           stroke={obj.color}
           strokeWidth={obj.size || 2}
         />
-        {marks}
         <Text
-          x={(obj.x1 + obj.x2) / 2 + nx * 15}
-          y={(obj.y1 + obj.y2) / 2 + ny * 15}
-          text={`${millimeters.toFixed(1)} mm`}
+          x={(obj.x1 + obj.x2) / 2}
+          y={(obj.y1 + obj.y2) / 2 - 22}
+          text={`${(length * 210 / W).toFixed(1)} mm`}
           fontSize={15}
           fill={obj.color}
         />
@@ -401,37 +349,22 @@ function RenderObject({
     );
   }
 
-  if (obj.type === "text" || obj.type === "sticker") {
+  if (obj.type === "sticker") {
     return (
       <Text
         x={obj.x}
         y={obj.y}
-        width={obj.width || 350}
-        text={obj.text || ""}
-        fontSize={obj.fontSize || 28}
-        fontFamily={obj.fontFamily || "Arial"}
-        fontStyle={obj.bold ? "bold" : "normal"}
-        fill={obj.color || "#1e293b"}
-        lineHeight={1.3}
-        listening={allowTextEdit}
-        onPointerDown={e => {
-          if (!allowTextEdit) return;
-          e.cancelBubble = true;
-          onTextSelect?.(obj);
-        }}
-        onTap={e => {
-          if (!allowTextEdit) return;
-          e.cancelBubble = true;
-          onTextSelect?.(obj);
-        }}
+        text={obj.text}
+        fontSize={obj.fontSize || 44}
+        width={obj.width || 90}
+        listening={false}
       />
     );
   }
 
-  if (!pts.length) return null;
+  if (!obj.points?.length) return null;
 
-  const penType =
-    obj.penType ||
+  const penType = obj.penType ||
     (obj.type === "highlighter"
       ? "highlighter"
       : "ballpoint");
@@ -439,16 +372,14 @@ function RenderObject({
   return (
     <Path
       data={getStrokePath(
-        pts,
+        obj.points,
         obj.size || 3,
         penType
       )}
       fill={obj.color}
-      opacity={
-        obj.opacity ?? getPenOpacity(penType)
-      }
-      perfectDrawEnabled={false}
+      opacity={obj.opacity ?? getPenOpacity(penType)}
       listening={false}
+      perfectDrawEnabled={false}
     />
   );
 }
@@ -458,26 +389,27 @@ export default function DrawingCanvas({
   exportRef,
 }) {
   const editor = useEditor();
-
   const latest = useRef(editor);
   latest.current = editor;
 
-  const wrapperRef = useRef(null);
+  const wrapper = useRef(null);
   const stageRef = useRef(null);
   const sessionRef = useRef(null);
   const previewRef = useRef(null);
-  const frameRef = useRef(null);
-  const textInputRef = useRef(null);
+  const rafRef = useRef(null);
+  const inputRef = useRef(null);
+  const editingRef = useRef(null);
+  const textValueRef = useRef("");
 
   const [width, setWidth] = useState(W);
   const [draft, setDraft] = useState(null);
   const [preview, setPreview] = useState(null);
-
-  const [textEditor, setTextEditor] = useState(null);
+  const [selectedTextId, setSelectedTextId] = useState(null);
+  const [textSession, setTextSession] = useState(null);
   const [textValue, setTextValue] = useState("");
 
   useEffect(() => {
-    const element = wrapperRef.current;
+    const element = wrapper.current;
     if (!element) return;
 
     const observer = new ResizeObserver(entries => {
@@ -490,143 +422,138 @@ export default function DrawingCanvas({
   }, []);
 
   useEffect(() => {
-    return () => {
-      if (frameRef.current !== null) {
-        cancelAnimationFrame(frameRef.current);
-      }
-    };
+    if (!textSession) return;
+    const frame = requestAnimationFrame(() => inputRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [textSession?.id]);
+
+  useEffect(() => () => {
+    if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
   }, []);
 
-  useEffect(() => {
-    if (textEditor) {
-      textInputRef.current?.focus();
-    }
-  }, [textEditor]);
-
-  const scale =
-    Math.min(1, width / W) * editor.zoom;
+  const scale = Math.min(1, width / W) * editor.zoom;
 
   function getPoint(e) {
-    const position =
-      stageRef.current?.getPointerPosition();
-
-    if (!position) return null;
+    const p = stageRef.current?.getPointerPosition();
+    if (!p) return null;
 
     return [
-      position.x / scale,
-      position.y / scale,
+      p.x / scale,
+      p.y / scale,
       e.evt.pointerType === "pen"
         ? Math.max(0.01, e.evt.pressure || 0.5)
         : 0.5,
     ];
   }
 
-  function beginText(obj = null, location = null) {
+  function openText(point, existing = null) {
+    if (editingRef.current) return;
+
     const state = latest.current;
+    const obj = existing
+      ? { ...existing, existing: true }
+      : {
+          id: uid(),
+          type: "text",
+          x: Math.min(W - 100, point[0]),
+          y: Math.min(H - 40, point[1]),
+          width: 350,
+          text: "",
+          fontSize: state.fontSize,
+          fontFamily: state.fontFamily,
+          bold: state.textBold,
+          color: state.color,
+          align: "left",
+          padding: 12,
+          existing: false,
+        };
 
-    if (obj) {
-      setTextEditor({ ...obj, existing: true });
-      setTextValue(obj.text);
-      return;
-    }
-
-    if (!location) return;
-
-    const created = {
-      id: uid(),
-      type: "text",
-      x: location[0],
-      y: location[1],
-      width: Math.max(80, Math.min(420, W - location[0])),
-      fontSize: state.fontSize,
-      fontFamily: state.fontFamily,
-      bold: state.textBold,
-      color: state.color,
-      text: "",
-      existing: false,
-    };
-
-    setTextEditor(created);
-    setTextValue("");
+    editingRef.current = obj;
+    textValueRef.current = obj.text || "";
+    setTextValue(obj.text || "");
+    setTextSession(obj);
+    setSelectedTextId(obj.id);
   }
 
-  function saveText() {
-    if (!textEditor) return;
+  function finishText(save = true) {
+    const obj = editingRef.current;
+    if (!obj) return;
 
-    const content = textValue.trimEnd();
-    const state = latest.current;
+    editingRef.current = null;
 
-    if (content.trim()) {
-      const { existing, ...obj } = textEditor;
-      const updated = { ...obj, text: content };
+    if (save && textValueRef.current.trim()) {
+      const { existing, ...data } = obj;
+      const updated = {
+        ...data,
+        text: textValueRef.current.trimEnd(),
+      };
 
-      if (existing) state.updateObject(updated);
-      else state.add(updated);
+      if (existing) latest.current.updateObject(updated);
+      else latest.current.add(updated);
     }
 
-    setTextEditor(null);
+    setTextSession(null);
     setTextValue("");
+    textValueRef.current = "";
   }
 
-  function queueDraft(session) {
-    if (frameRef.current !== null) return;
+  function queueDraft(s) {
+    if (rafRef.current !== null) return;
 
-    frameRef.current = requestAnimationFrame(() => {
-      frameRef.current = null;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      if (sessionRef.current !== s) return;
 
-      if (sessionRef.current !== session) return;
-
-      const type = session.mode === "shape"
-        ? session.shapeType
-        : session.mode;
-
-      const pts = session.points;
+      const type = s.mode === "shape" ? s.shapeType : s.mode;
+      const a = s.points[0];
+      const b = s.points.at(-1);
 
       setDraft({
+        id: "draft",
         type,
-        points: [...pts],
-        ...(type === "ruler" ? {
-          x1: pts[0][0],
-          y1: pts[0][1],
-          x2: pts.at(-1)[0],
-          y2: pts.at(-1)[1],
+        points: [...s.points],
+        color: s.color,
+        size: s.size,
+        fill: s.fill,
+        penType: s.penType,
+        ...(type === "circle" ? {
+          x: (a[0] + b[0]) / 2,
+          y: (a[1] + b[1]) / 2,
+          radius: Math.hypot(b[0] - a[0], b[1] - a[1]) / 2,
         } : {}),
-        color: session.color,
-        size: session.size,
-        fill: session.fill,
-        penType: session.penType,
+        ...(type === "ruler" ? {
+          x1: a[0], y1: a[1],
+          x2: b[0], y2: b[1],
+        } : {}),
       });
     });
   }
 
-  function handleDown(e) {
-    if (sessionRef.current || textEditor) return;
+  function down(e) {
+    if (sessionRef.current || editingRef.current) return;
 
     const state = latest.current;
     const mode = state.tool;
 
-    if (
-      e.evt.button !== undefined &&
-      e.evt.button !== 0
-    ) return;
+    if (e.evt.button !== undefined && e.evt.button !== 0) return;
 
     if (mode === "image") {
-      if (e.target.getClassName() === "Rect") {
+      if (e.target.getClassName() === "Stage") {
         state.setSelectedImageId(null);
       }
       return;
     }
 
     const p = getPoint(e);
-    if (!p) return;
 
-    if (
-      p[0] < 0 || p[0] > W ||
-      p[1] < 0 || p[1] > H
-    ) return;
+    if (!p || p[0] < 0 || p[0] > W || p[1] < 0 || p[1] > H) {
+      return;
+    }
 
     if (mode === "text") {
-      beginText(null, p);
+      if (e.target.getClassName() === "Text") return;
+      setSelectedTextId(null);
+      openText(p);
       return;
     }
 
@@ -634,115 +561,76 @@ export default function DrawingCanvas({
       state.add({
         id: uid(),
         type: "sticker",
-        x: p[0],
-        y: p[1],
+        x: p[0], y: p[1],
         width: 90,
-        text: state.sticker,
         fontSize: 44,
+        text: state.sticker,
       });
       return;
     }
 
-    if (
-      mode === "move" &&
-      state.selectedIds.length === 0
-    ) return;
+    if (mode === "move" && !state.selectedIds.length) return;
 
     if (![
-      ...DRAWING_TOOLS,
-      "eraser",
-      "move",
+      ...DRAW_TOOLS, "eraser", "move"
     ].includes(mode)) return;
 
-    const session = {
+    const s = {
       pointerId: e.evt.pointerId,
       mode,
-      start: p,
       points: [p],
+      start: p,
       original: state.objects,
       selectedIds: [...state.selectedIds],
       color: state.color,
-      size: mode === "highlighter"
-        ? Math.max(14, state.size)
-        : state.size,
-      penType: mode === "highlighter"
-        ? "highlighter"
-        : state.penType,
+      size: state.size,
+      penType: mode === "highlighter" ? "highlighter" : state.penType,
       shapeType: state.shapeType,
-      fill: state.shapeFill
-        ? state.fillColor
-        : undefined,
+      fill: state.shapeFill ? state.fillColor : undefined,
     };
 
-    sessionRef.current = session;
-
-    try {
-      e.evt.target?.setPointerCapture?.(
-        e.evt.pointerId
-      );
-    } catch {
-      // Pointer capture may already be managed
-    }
+    sessionRef.current = s;
 
     if (mode === "eraser") {
-      const next = eraseAt(
-        state.objects,
-        p,
-        12 / scale
-      );
-
+      const next = erase(state.objects, p, 12 / scale);
       previewRef.current = next;
       setPreview(next);
-    } else if (DRAWING_TOOLS.includes(mode)) {
-      queueDraft(session);
+    } else if (DRAW_TOOLS.includes(mode)) {
+      queueDraft(s);
     }
   }
 
-  function handleMove(e) {
-    const session = sessionRef.current;
-
-    if (
-      !session ||
-      session.pointerId !== e.evt.pointerId
-    ) return;
+  function move(e) {
+    const s = sessionRef.current;
+    if (!s || s.pointerId !== e.evt.pointerId) return;
 
     const p = getPoint(e);
     if (!p) return;
 
-    if (DRAWING_TOOLS.includes(session.mode)) {
-      if (
-        session.mode === "shape" ||
-        session.mode === "ruler"
-      ) {
-        session.points = [session.start, p];
+    if (DRAW_TOOLS.includes(s.mode)) {
+      if (["shape", "ruler"].includes(s.mode)) {
+        s.points = [s.start, p];
       } else {
-        session.points.push(p);
+        s.points.push(p);
       }
-
-      queueDraft(session);
+      queueDraft(s);
       return;
     }
 
-    if (session.mode === "eraser") {
-      const next = eraseAt(
-        previewRef.current || session.original,
-        p,
-        12 / scale
-      );
-
+    if (s.mode === "eraser") {
+      const next = erase(previewRef.current || s.original, p, 12 / scale);
       previewRef.current = next;
       setPreview(next);
-      return;
     }
 
-    if (session.mode === "move") {
-      const dx = p[0] - session.start[0];
-      const dy = p[1] - session.start[1];
-      const ids = new Set(session.selectedIds);
+    if (s.mode === "move") {
+      const dx = p[0] - s.start[0];
+      const dy = p[1] - s.start[1];
+      const ids = new Set(s.selectedIds);
 
-      const next = session.original.map(obj =>
+      const next = s.original.map(obj =>
         ids.has(obj.id) && !obj.locked
-          ? moveObject(obj, dx, dy)
+          ? translate(obj, dx, dy)
           : obj
       );
 
@@ -751,166 +639,108 @@ export default function DrawingCanvas({
     }
   }
 
-  function handleFinish(e, cancelled = false) {
-    const session = sessionRef.current;
-
-    if (
-      !session ||
-      session.pointerId !== e.evt.pointerId
-    ) return;
+  function finish(e, cancelled = false) {
+    const s = sessionRef.current;
+    if (!s || s.pointerId !== e.evt.pointerId) return;
 
     const state = latest.current;
     const p = getPoint(e);
 
     if (!cancelled) {
-      if (p && DRAWING_TOOLS.includes(session.mode)) {
-        if (
-          session.mode === "shape" ||
-          session.mode === "ruler"
-        ) {
-          session.points = [session.start, p];
-        } else {
-          session.points.push(p);
-        }
+      if (p && DRAW_TOOLS.includes(s.mode)) {
+        if (["shape", "ruler"].includes(s.mode)) {
+          s.points = [s.start, p];
+        } else s.points.push(p);
       }
 
-      if (FREEHAND.includes(session.mode)) {
-        const recognized =
-          session.mode === "pen" &&
-          state.autoShape
-            ? recognizeShape(session.points)
-            : null;
+      if (["pen", "highlighter"].includes(s.mode)) {
+        const recognized = s.mode === "pen" && state.autoShape
+          ? recognizeShape(s.points)
+          : null;
 
         state.add({
           id: uid(),
           ...(recognized || {
-            type: session.mode,
-            points: [...session.points],
+            type: s.mode,
+            points: [...s.points],
           }),
-          color: session.color,
-          size: session.size,
-          penType: session.penType,
-          opacity: getPenOpacity(session.penType),
+          color: s.color,
+          size: s.size,
+          penType: s.penType,
+          opacity: getPenOpacity(s.penType),
         });
       }
 
-      if (session.mode === "shape") {
-        const a = session.points[0];
-        const b = session.points.at(-1);
+      if (s.mode === "shape") {
+        const a = s.points[0];
+        const b = s.points.at(-1);
+        const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
 
-        const distance = Math.hypot(
-          a[0] - b[0],
-          a[1] - b[1]
-        );
-
-        if (distance >= 5) {
-          if (session.shapeType === "circle") {
-            const radius = distance / 2;
-
-            state.add({
-              id: uid(),
-              type: "circle",
-              x: (a[0] + b[0]) / 2,
-              y: (a[1] + b[1]) / 2,
-              radius,
-              color: session.color,
-              size: session.size,
-              fill: session.fill,
-            });
-          } else {
-            state.add({
-              id: uid(),
-              type: session.shapeType,
-              points: [...session.points],
-              color: session.color,
-              size: session.size,
-              fill: session.fill,
-            });
-          }
-        }
-      }
-
-      if (session.mode === "ruler") {
-        const a = session.points[0];
-        const b = session.points.at(-1);
-
-        if (
-          Math.hypot(b[0] - a[0], b[1] - a[1]) > 8
-        ) {
+        if (length >= 5) {
           state.add({
             id: uid(),
-            type: "ruler",
-            x1: a[0],
-            y1: a[1],
-            x2: b[0],
-            y2: b[1],
-            color: session.color,
-            size: 2,
+            type: s.shapeType,
+            points: [...s.points],
+            ...(s.shapeType === "circle" ? {
+              x: (a[0] + b[0]) / 2,
+              y: (a[1] + b[1]) / 2,
+              radius: length / 2,
+            } : {}),
+            color: s.color,
+            size: s.size,
+            fill: s.fill,
           });
         }
       }
 
-      if (
-        session.mode === "lasso" &&
-        session.points.length > 2
-      ) {
-        const selected = state.objects
-          .filter(obj =>
-            !obj.locked &&
-            pointInside(
-              getObjectCenter(obj),
-              session.points
-            )
-          )
-          .map(obj => obj.id);
+      if (s.mode === "ruler") {
+        const a = s.points[0];
+        const b = s.points.at(-1);
 
-        state.setSelectedIds(selected);
-
-        if (selected.length) {
-          state.setTool("move");
+        if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 8) {
+          state.add({
+            id: uid(),
+            type: "ruler",
+            x1: a[0], y1: a[1],
+            x2: b[0], y2: b[1],
+            size: 2,
+            color: s.color,
+          });
         }
       }
 
-      if (
-        ["eraser", "move"].includes(session.mode)
-      ) {
-        const next = previewRef.current;
+      if (s.mode === "lasso" && s.points.length >= 3) {
+        const ids = state.objects
+          .filter(obj => !obj.locked && inside(center(obj), s.points))
+          .map(obj => obj.id);
 
-        if (
-          next &&
-          JSON.stringify(next) !==
-            JSON.stringify(session.original)
-        ) {
-          state.replace(next);
-        }
+        state.setSelectedIds(ids);
+        if (ids.length) state.setTool("move");
+      }
+
+      if (["eraser", "move"].includes(s.mode) &&
+          previewRef.current &&
+          JSON.stringify(previewRef.current) !== JSON.stringify(s.original)) {
+        state.replace(previewRef.current);
       }
     }
 
     sessionRef.current = null;
     previewRef.current = null;
 
-    if (frameRef.current !== null) {
-      cancelAnimationFrame(frameRef.current);
-      frameRef.current = null;
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
     }
 
     setDraft(null);
     setPreview(null);
   }
 
-  useEffect(() => {
-    if (!["move", "lasso"].includes(editor.tool)) {
-      editor.setSelectedIds([]);
-    }
-  }, [editor.tool]);
-
-  const objects = preview || editor.objects;
+  const items = preview || editor.objects;
 
   return (
-    <div
-      ref={wrapperRef}
-      className="w-full"
-    >
+    <div ref={wrapper} className="w-full">
       <div
         className="relative mx-auto bg-white shadow-xl"
         style={{
@@ -927,107 +757,116 @@ export default function DrawingCanvas({
           height={H * scale}
           scaleX={scale}
           scaleY={scale}
-          onPointerDown={handleDown}
-          onPointerMove={handleMove}
-          onPointerUp={handleFinish}
-          onPointerCancel={e => handleFinish(e, true)}
+          onPointerDown={down}
+          onPointerMove={move}
+          onPointerUp={finish}
+          onPointerCancel={e => finish(e, true)}
           style={{ touchAction: "none" }}
         >
           <Layer>
-            <PaperBackground template={template}/>
+            <PaperBackground template={template} />
 
-            {objects.map(obj =>
-              obj.type === "image" ? (
-                <EditableImage
-                  key={obj.id}
-                  object={obj}
-                  selected={
-                    editor.tool === "image" &&
-                    editor.selectedImageId === obj.id
-                  }
-                  onSelect={editor.setSelectedImageId}
-                  onChange={editor.updateObject}
-                  readOnly={
-                    editor.tool !== "image" ||
-                    obj.locked
-                  }
-                />
-              ) : (
-                <RenderObject
-                  key={obj.id}
-                  obj={obj}
-                  allowTextEdit={
-                    editor.tool === "text" &&
-                    !textEditor &&
-                    obj.type === "text"
-                  }
-                  onTextSelect={beginText}
-                />
-              )
-            )}
+            {items.map(obj => {
+              if (obj.type === "image") {
+                return (
+                  <EditableImage
+                    key={obj.id}
+                    object={obj}
+                    selected={editor.tool === "image" &&
+                      editor.selectedImageId === obj.id}
+                    onSelect={editor.setSelectedImageId}
+                    onChange={editor.updateObject}
+                    readOnly={editor.tool !== "image" || obj.locked}
+                  />
+                );
+              }
+
+              if (obj.type === "text") {
+                return (
+                  <EditableTextBox
+                    key={obj.id}
+                    object={obj}
+                    selected={selectedTextId === obj.id && !textSession}
+                    editable={!textSession &&
+                      ["text", "move"].includes(editor.tool)}
+                    onSelect={setSelectedTextId}
+                    onEdit={obj => openText(null, obj)}
+                    onChange={editor.updateObject}
+                  />
+                );
+              }
+
+              return <ShapeNode key={obj.id} obj={obj} />;
+            })}
 
             {draft?.type === "lasso" ? (
               <Line
-                points={draft.points.flatMap(
-                  p => p.slice(0, 2)
-                )}
+                points={draft.points.flatMap(p => p.slice(0, 2))}
                 stroke="#6366f1"
                 strokeWidth={2}
                 dash={[7, 5]}
                 closed
                 listening={false}
               />
-            ) : draft && (
-              <RenderObject obj={draft}/>
-            )}
+            ) : draft && <ShapeNode obj={draft} />}
           </Layer>
         </Stage>
 
-        {/* Actual textarea ON the notebook page */}
-        {textEditor && (
-          <textarea
-            ref={textInputRef}
-            value={textValue}
-            onChange={e => setTextValue(e.target.value)}
-            onBlur={saveText}
-            onKeyDown={e => {
-              if (
-                (e.ctrlKey || e.metaKey) &&
-                e.key === "Enter"
-              ) {
-                e.preventDefault();
-                saveText();
-              }
-
-              if (e.key === "Escape") {
-                e.preventDefault();
-                setTextEditor(null);
-              }
-            }}
-            placeholder="Write your notes here..."
+        {textSession && (
+          <div
+            className="absolute z-50"
             style={{
-              position: "absolute",
-              left: textEditor.x * scale,
-              top: textEditor.y * scale,
-              width: textEditor.width * scale,
-              minHeight: Math.max(
-                90, textEditor.fontSize * 3
-              ) * scale,
-              fontSize: textEditor.fontSize * scale,
-              fontFamily: textEditor.fontFamily,
-              fontWeight: textEditor.bold ? 700 : 400,
-              color: textEditor.color,
-              lineHeight: 1.3,
-              resize: "both",
-              overflow: "auto",
-              background: "rgba(255,255,255,0.92)",
-              border: "1px dashed #6366f1",
-              borderRadius: 4,
-              outline: "none",
-              padding: 4,
-              zIndex: 10,
+              left: textSession.x * scale,
+              top: textSession.y * scale,
+              width: Math.max(
+                80,
+                Math.min(textSession.width, W - textSession.x) * scale
+              ),
             }}
-          />
+            onPointerDown={e => e.stopPropagation()}
+          >
+            <textarea
+              ref={inputRef}
+              value={textValue}
+              rows={4}
+              onChange={e => {
+                textValueRef.current = e.target.value;
+                setTextValue(e.target.value);
+              }}
+              onKeyDown={e => {
+                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                  e.preventDefault();
+                  finishText(true);
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  finishText(false);
+                }
+              }}
+              placeholder="Write notes here..."
+              className="w-full rounded-t-md border-2 border-indigo-500 bg-white p-2 outline-none"
+              style={{
+                fontSize: textSession.fontSize * scale,
+                fontFamily: textSession.fontFamily,
+                color: textSession.color,
+                lineHeight: 1.3,
+              }}
+            />
+            <div className="flex gap-2 rounded-b-md bg-white p-2 shadow">
+              <button
+                onClick={() => finishText(true)}
+                className="rounded bg-indigo-600 px-3 py-1.5 text-xs text-white"
+              >
+                Save
+              </button>
+              <button
+                onClick={() => finishText(false)}
+                className="rounded bg-slate-100 px-3 py-1.5 text-xs"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
         )}
       </div>
     </div>
